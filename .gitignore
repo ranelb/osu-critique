@@ -29,3 +29,7 @@ replays/*
 # accuracy/attempt numbers, so they stay local. A publishable set has to be
 # rendered from the synthetic fixture corpus instead.
 docs/screenshots/
+
+# .NET build output of the collection reader
+scripts/realm_collections/bin/
+scripts/realm_collections/obj/

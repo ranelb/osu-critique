@@ -15,6 +15,7 @@ Subcommands:
   index   [--rebuild|--check]            build / refresh out/index.sqlite
   library scan [--rebuild] [--status]     per-map features for every installed map
   recommend [--limit] [--json]           maps to train your current weaknesses
+  aimslop train|status|top               owner-trained taste tag (needs a collection sidecar)
   blacklist add|rm|list                  maps/sets the recommender must never suggest
   serve   [--host] [--port]              run the local web frontend (needs [web])
   annotate add|list|rm                   human notes the coach reads (map or run scoped)
@@ -329,7 +330,9 @@ def cmd_recommend(args):
                              stretch=args.stretch,
                              buckets=(args.bucket or None),
                              use_blacklist=not args.no_blacklist,
-                             log_shown=True)
+                             log_shown=True,
+                             slop=("only" if args.only_tag else
+                                   "hide" if args.exclude_tag else None))
     if args.json:
         print(json.dumps(result, indent=2))
         return 0 if not result.get("error") else 2
@@ -338,6 +341,71 @@ def cmd_recommend(args):
         return 0
     print("\n".join(recommend.render_lines(result)))
     return 0 if not result.get("error") else 2
+
+
+def cmd_aimslop(args):
+    """Train / inspect the owner's aimslop taste model (``aimslop.py``)."""
+    from . import aimslop, index
+
+    out = args.outdir or str(outdir())
+    if args.action == "status":
+        model = aimslop.load_model(out)
+        if model is None:
+            print("aimslop: no model (or built for another FEATURE_VERSION). Put a "
+                  f"collection at {aimslop.collections_dir(out)}/<name>.json "
+                  "and run `osu-critique aimslop train`. Nothing is tagged until then.")
+            return 1
+        cv = model["cv"]
+        print(f"aimslop: model '{model['name']}' trained {model['trained_at']} on "
+              f"{model['n_positive']} maps of {model['n_trained']}")
+        print(f"  grouped {cv['folds']}-fold CV: AUC {cv['auc']:.3f}, AP "
+              f"{cv['average_precision']:.3f} (base rate {cv['base_rate']:.3f}), recall "
+              f"in the top 20% {cv['recall_top20']:.3f}")
+        print("  heaviest weights: " + ", ".join(
+            f"{label} {w:+.2f}" for label, w in aimslop.top_features(model)))
+        return 0
+    conn = index.open_readonly(out)
+    if conn is None:
+        print("aimslop: no index yet; run `osu-critique index` and `library scan`",
+              file=sys.stderr)
+        return 2
+    try:
+        if args.action == "train":
+            try:
+                coll = aimslop.load_collection(args.collection, out)
+                model = aimslop.train(conn, coll, out)
+            except (OSError, ValueError) as exc:
+                print(f"aimslop: {exc}", file=sys.stderr)
+                return 2
+            cv = model["cv"]
+            print(f"aimslop: trained '{model['name']}' on {model['n_positive']} "
+                  f"collection maps among {model['n_trained']} -> "
+                  f"{aimslop.model_path(out)}")
+            print(f"  grouped {cv['folds']}-fold CV: AUC {cv['auc']:.3f}, AP "
+                  f"{cv['average_precision']:.3f} (base rate {cv['base_rate']:.3f}), "
+                  f"recall in the top 20% {cv['recall_top20']:.3f}")
+            return 0
+        # top: the highest-scoring maps that are NOT in the collection
+        model = aimslop.load_model(out)
+        if model is None:
+            print("aimslop: no model; run `osu-critique aimslop train` first",
+                  file=sys.stderr)
+            return 2
+        coll = (aimslop.load_collection(args.collection, out)
+                if args.collection else {"md5s": set()})
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM library_beatmaps WHERE mode = 0")]
+        tags = aimslop.annotate(rows, model)
+        by = {r["beatmap_md5"]: r for r in rows}
+        ranked = sorted((m for m in tags if m not in coll["md5s"]),
+                        key=lambda m: (-tags[m]["percentile"], m))[:args.limit]
+        for m in ranked:
+            r = by[m]
+            print(f"{tags[m]['percentile']:5.1f}  {r['artist']} - {r['title']} "
+                  f"[{r['version']}]  ({tags[m]['why']})  {m}")
+        return 0
+    finally:
+        conn.close()
 
 
 def cmd_blacklist(args):
@@ -1198,11 +1266,34 @@ def main(argv=None):
                    help="only this bucket; repeatable (default: both)")
     p.add_argument("--no-blacklist", action="store_true",
                    help="ignore out/blacklist.json (debugging only)")
+    tag = p.add_mutually_exclusive_group()
+    tag.add_argument("--only-tag", choices=["aimslop"], default=None,
+                     help="keep only maps your trained aimslop model tags "
+                          "(needs `aimslop train`; no model = no effect)")
+    tag.add_argument("--exclude-tag", choices=["aimslop"], default=None,
+                     help="drop maps your trained aimslop model tags")
     p.add_argument("--skills", action="store_true",
                    help="print only the skill profile (JSON)")
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.add_argument("--outdir", default=None)
     p.set_defaults(func=cmd_recommend)
+
+    p = sub.add_parser("aimslop", help="owner-trained aimslop taste tag "
+                                       "(percentile of your library; local model)")
+    al = p.add_subparsers(dest="action", required=True)
+    a = al.add_parser("train", help="fit the model on out/collections/<name>.json")
+    a.add_argument("collection", help="collection name (under out/collections/) "
+                                      "or a path to {name, md5s} JSON")
+    a.add_argument("--outdir", default=None)
+    a.set_defaults(func=cmd_aimslop)
+    a = al.add_parser("status", help="model quality and heaviest weights")
+    a.add_argument("--outdir", default=None)
+    a.set_defaults(func=cmd_aimslop)
+    a = al.add_parser("top", help="highest-scoring maps outside the collection")
+    a.add_argument("collection", nargs="?", default=None)
+    a.add_argument("--limit", type=int, default=20)
+    a.add_argument("--outdir", default=None)
+    a.set_defaults(func=cmd_aimslop)
 
     p = sub.add_parser("blacklist", help="maps/sets the recommender must never "
                                          "suggest (canonical: out/blacklist.json)")

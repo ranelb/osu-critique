@@ -119,3 +119,19 @@ per-label ("spaced circle stream", "triangle jumps") segment/note counts. Not a 
 a long-tail feature, read from the JSON. `patterns.bucket` features are unchanged and still
 what `recommend.py` used to read; since `FEATURE_VERSION` 3 it reads `rosu` and `classes`
 instead (`docs/recommend.md`).
+
+## Slop block (FEATURE_VERSION 4)
+
+`features_json["slop"]` (`metrics/slop.py`) holds map-side numbers about wide snaps,
+cursor speed and rhythm, all derived from the same object list the rest of the library
+uses: `snap_chain_max` / `snap_chain_share` (runs of at least four legs wider than four
+circle radii), `speed_p90` / `speed_p95` / `speed_fast_share` (cursor px/ms between
+objects), `gap_mode_share` / `gap_kinds` / `gap_cv` (rhythm monotony from the gap
+histogram), `pingpong_share` / `axis_share` (back-and-forth and axis-aligned jumps) and
+`slider_speed_med` / `slider_len_r_med`. They feed the optional [aimslop tag](aimslop.md)
+and nothing else.
+
+Bumping the version makes every stored row stale. **Run `osu-critique library scan
+--rebuild` once after upgrading**; until then the recommender reports `old_features`
+and withholds recommendations, as it does for any version bump. The cold scan is
+slow (minutes on a large install); nothing rescans on its own.

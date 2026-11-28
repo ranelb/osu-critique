@@ -225,3 +225,13 @@ only.
   and ignored.
 - The skill profile is about *your* corpus. A player with 50 runs will usually
   get `difficulty-only` — correctly: there is not enough evidence for more.
+
+## The aimslop tag and filter
+
+If a local [aimslop model](aimslop.md) exists, each card carries `aimslop`
+(`percentile`, `tag`, `why`) and a badge. `--only-tag aimslop` keeps tagged maps,
+`--exclude-tag aimslop` drops them (`slop=only|hide` in `build`; `/?slop=` on the
+dashboard, with chips). The filter runs after the gates and before bucket classification, so
+the status, pack, length, band and difficulty-target rules are unchanged, and it is a
+no-op when there is no model. It never alters scores or ordering, and output without a
+model stays byte-equal. `counts.slop_filtered` says how many maps it removed.

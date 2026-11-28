@@ -128,7 +128,7 @@ Per-play metrics — timing, aim (press and cursor arrival), miss autopsy, slide
 bodies, two clocks, rolling baselines, cross-attempt structure, patterns,
 sequence labels, streams, tapping, sections, whiffs, map profile, trust, and the
 lazer score block (exact rate, pauses, aggregate slider truth) — are catalogued
-in [docs/metrics.md](docs/metrics.md). The SQLite projection the web frontend
+in [docs/metrics.md](docs/metrics.md). The optional local aimslop tag is [docs/aimslop.md](docs/aimslop.md). The SQLite projection the web frontend
 reads is [docs/index.md](docs/index.md); the frontend itself (pages, bind rules,
 testing) is [docs/web.md](docs/web.md), and annotations in [docs/annotations.md](docs/annotations.md), and stored critiques in
 [docs/ask.md](docs/ask.md). Export and the digest are
