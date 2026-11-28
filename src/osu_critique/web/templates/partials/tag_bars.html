@@ -1,0 +1,4 @@
+{# expects t (with .dist, .peak) #}
+<span class="tagbars" role="img" aria-label="{{ t.id }} distribution">
+  {% for b in t.dist.bins %}<i title="{{ b.label }}: {{ b.n }}" style="height: {{ (b.n * 100 // t.peak) if b.n else 0 }}%"></i>{% endfor %}
+</span>

@@ -232,6 +232,24 @@ CREATE TABLE IF NOT EXISTS blacklist (
     source_path TEXT
 );
 
+-- derived, owned by tags.py (`tags refresh`): one row per (map, tag). `value` is
+-- the map's 0..1 percentile for that tag inside the std library (higher = more
+-- of the tag), `flag` is the tag's bool view (value >= the tag's threshold),
+-- `label` carries a categorical tag's bucket (bpm_band). `version` is the
+-- registry version that wrote the row. A new tag is new rows, never a column.
+CREATE TABLE IF NOT EXISTS map_tags (
+    beatmap_md5  TEXT NOT NULL,
+    tag_id       TEXT NOT NULL,
+    value        REAL,
+    flag         INTEGER,
+    label        TEXT,
+    version      INTEGER,
+    explain_json TEXT,
+    PRIMARY KEY (beatmap_md5, tag_id)
+);
+
+CREATE INDEX IF NOT EXISTS map_tags_by_tag ON map_tags (tag_id, value);
+
 CREATE INDEX IF NOT EXISTS library_by_mode ON library_beatmaps (mode, sr);
 CREATE INDEX IF NOT EXISTS library_by_sr   ON library_beatmaps (sr);
 CREATE INDEX IF NOT EXISTS library_by_path ON library_beatmaps (map_path);

@@ -135,3 +135,9 @@ Bumping the version makes every stored row stale. **Run `osu-critique library sc
 --rebuild` once after upgrading**; until then the recommender reports `old_features`
 and withholds recommendations, as it does for any version bump. The cold scan is
 slow (minutes on a large install); nothing rescans on its own.
+
+## Tags
+
+`library scan` ends by refreshing `map_tags` (`tags.refresh`): per-map percentile
+tags computed from these columns, see [tags.md](tags.md). Saved filters
+([filters.md](filters.md)) read the same columns and tags.

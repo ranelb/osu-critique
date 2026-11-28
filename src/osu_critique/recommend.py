@@ -508,6 +508,22 @@ def _clock(ms) -> str:
 SLOP_FILTERS = ("only", "hide")
 
 
+def comfort_for(conn, player: str | None = None) -> dict:
+    """``comfort_levels`` for a player outside a full ``build``.
+
+    Same inputs as the dashboard (every non-Relax run on a scanned std map), so
+    a saved filter's ``around_comfort`` resolves to the number the page shows.
+    """
+    player = player or default_player(conn)
+    if player is None:
+        return comfort_levels([])
+    values = {r["beatmap_md5"]: {"sr": _num(r["sr"])}
+              for r in conn.execute("SELECT beatmap_md5, sr FROM library_beatmaps "
+                                    "WHERE mode = 0")}
+    plays, _stats = _play_evidence(conn, player, values)
+    return comfort_levels(plays)
+
+
 def build(outdir, player: str | None = None, limit: int = 6,
           stretch: float = 0.25, buckets=None, use_blacklist: bool = True,
           conn=None, log_shown: bool = False, slop: str | None = None) -> dict:

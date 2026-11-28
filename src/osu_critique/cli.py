@@ -17,6 +17,8 @@ Subcommands:
   recommend [--limit] [--json]           maps to train your current weaknesses
   aimslop train|status|top               owner-trained taste tag (needs a collection sidecar)
   blacklist add|rm|list                  maps/sets the recommender must never suggest
+  tags refresh|status                    rule tags per map (streamy, jumpy, ...) in the index
+  collections list|eval                  saved JSON filters evaluated over the library
   serve   [--host] [--port]              run the local web frontend (needs [web])
   annotate add|list|rm                   human notes the coach reads (map or run scoped)
   export  [--install|--run]              opt-in replay export from the osu! database
@@ -301,6 +303,17 @@ def cmd_library(args):
         finally:
             conn.close()
         stats["status"] = fetched
+    try:                                   # percentiles follow the library
+        from . import tags
+        out = args.outdir or str(outdir())
+        conn = index.connect(index.db_path(out))
+        try:
+            stats["tags"] = tags.refresh(conn, out)
+        finally:
+            conn.close()
+    except Exception as exc:               # derived data: never fail the scan
+        stats["tags"] = {"error": f"{type(exc).__name__}: {exc}"}
+        print(f"  ! tags not refreshed: {exc}", file=sys.stderr)
     if args.json:
         print(json.dumps(stats, indent=2))
     else:
@@ -406,6 +419,101 @@ def cmd_aimslop(args):
         return 0
     finally:
         conn.close()
+
+
+def cmd_tags(args):
+    """Refresh / inspect the tag registry (``tags.py``, ``map_tags`` table)."""
+    from . import index, tags
+
+    out = args.outdir or str(outdir())
+    try:
+        conn = index.connect(index.db_path(out))
+    except index.SchemaMismatch as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        if args.action == "refresh":
+            try:
+                res = tags.refresh(conn, out)
+            except ValueError as exc:            # a bad out/filters/tags.json
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
+            if args.json:
+                print(json.dumps(res, indent=2))
+                return 0
+            print(f"tags: {res['maps']} std maps scored")
+            for tid, n in res["tags"].items():
+                print(f"  {tid:<12} {n} rows")
+            for w in res["warnings"]:
+                print(f"  ! {w}", file=sys.stderr)
+            return 0
+        st = tags.status(conn, out)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        conn.close()
+    if args.json:
+        print(json.dumps(st, indent=2))
+        return 0
+    when = st["refreshed_at"] or "never"
+    print(f"tags: refreshed {when}, {st['library_maps']} std maps"
+          + ("  (STALE: run `osu-critique tags refresh`)" if st["stale"] else ""))
+    for t in st["tags"]:
+        th = f" >= {t['threshold']:.2f}" if t["threshold"] is not None else ""
+        print(f"  {t['id']:<12} {t['kind']:<7} v{t['version']}  scored {t['n_scored']:>5}"
+              f"  flagged {t['n_flagged']:>5}{th}")
+    return 0
+
+
+def cmd_collections(args):
+    """List saved filters / evaluate one over the library (``filters.py``)."""
+    from . import filters, index
+
+    out = args.outdir or str(outdir())
+    if args.action == "list":
+        items = filters.list_collections(out)
+        if args.json:
+            print(json.dumps(items, indent=2))
+            return 0
+        print(f"collections: {len(items)} in {filters.filters_dir(out)}")
+        for it in items:
+            print(f"  {it['id']:<20} " + (f"! {it['error']}" if "error" in it
+                                           else it["name"]))
+        return 0
+    if not args.filter and not args.collection:
+        print("error: give a collection id/path or --filter JSON", file=sys.stderr)
+        return 2
+    conn = index.open_readonly(out)
+    if conn is None:
+        print("error: no index yet; run `osu-critique index` and `library scan`",
+              file=sys.stderr)
+        return 2
+    try:
+        if args.filter:
+            try:
+                flt, name, sort = json.loads(args.filter), None, None
+            except ValueError as exc:
+                print(f"error: --filter is not valid JSON ({exc})", file=sys.stderr)
+                return 2
+        else:
+            coll = filters.load_collection(args.collection, out)
+            flt, name, sort = coll["filter"], coll["name"], coll["sort"]
+        res = filters.evaluate(conn, out, flt, player=args.player,
+                               sort=args.sort or sort, limit=args.limit)
+    except filters.FilterError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:                  # e.g. an index from an older build
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        conn.close()
+    if args.json:
+        print(json.dumps(res, indent=2, sort_keys=True))
+    else:
+        print(filters.render_text(res, name))
+    return 0
 
 
 def cmd_blacklist(args):
@@ -1309,6 +1417,41 @@ def main(argv=None):
     b.add_argument("--json", action="store_true")
     b.add_argument("--outdir", default=None)
     b.set_defaults(func=cmd_blacklist)
+
+    p = sub.add_parser("tags", help="rule tags per map (streamy, jumpy, ...); "
+                                    "needs `library scan`")
+    tg = p.add_subparsers(dest="action", required=True)
+    t = tg.add_parser("refresh", help="rewrite map_tags from the current library")
+    t.add_argument("--json", action="store_true")
+    t.add_argument("--outdir", default=None)
+    t.set_defaults(func=cmd_tags)
+    t = tg.add_parser("status", help="per-tag counts and staleness")
+    t.add_argument("--json", action="store_true")
+    t.add_argument("--outdir", default=None)
+    t.set_defaults(func=cmd_tags)
+
+    p = sub.add_parser("collections", help="saved JSON filters over the library "
+                                           "(out/filters/<id>.json)")
+    co = p.add_subparsers(dest="action", required=True)
+    c = co.add_parser("list", help="the saved filters")
+    c.add_argument("--json", action="store_true")
+    c.add_argument("--outdir", default=None)
+    c.set_defaults(func=cmd_collections)
+    c = co.add_parser("eval", help="the maps a filter selects, in order")
+    c.add_argument("collection", nargs="?", default=None,
+                   help="id under out/filters/ or a path to a filter JSON file")
+    c.add_argument("--filter", default=None, metavar="JSON",
+                   help="an inline filter instead of a saved one")
+    c.add_argument("--player", default=None,
+                   help="player for played/relax_only/around_comfort "
+                        "(default: the most-run player)")
+    c.add_argument("--sort", default=None, metavar="KEY[:asc|desc]",
+                   help="a library stat or tag:<id> (default sr:desc)")
+    c.add_argument("--limit", type=int, default=None)
+    c.add_argument("--json", action="store_true",
+                   help="deterministic machine-readable output")
+    c.add_argument("--outdir", default=None)
+    c.set_defaults(func=cmd_collections)
 
     p = sub.add_parser("serve", help="run the local web frontend "
                                      "(needs the [web] extra)")

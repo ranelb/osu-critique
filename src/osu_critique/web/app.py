@@ -30,7 +30,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .. import (__version__, annotations, answers, blacklist, coach, covers,
-                critiques, dashboard, digest, index, markdown, recommend, scope)
+                critiques, dashboard, digest, index, markdown, recommend, scope, tags)
 from ..config import outdir as default_outdir
 from . import data, glossary, icons
 
@@ -327,6 +327,48 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
                       blocked_maps=set(blocked["maps"]),
                       blocked_sets=set(blocked["sets"]),
                       sorts=list(data.SORTS.items()))
+
+    # -------------------------------------------------------------- tags --
+
+    @app.get("/tags", response_class=HTMLResponse)
+    def tags_page(request: Request):
+        conn = index.open_readonly(out)
+        if conn is None:
+            return render("empty.html", request)
+        try:
+            page = tags.status(conn, out)
+            for t in page["tags"]:
+                t["dist"] = tags.distribution(conn, t["id"])
+                t["peak"] = max([b["n"] for b in t["dist"]["bins"]] or [0]) or 1
+        except ValueError as exc:               # a bad out/filters/tags.json
+            return render("error.html", request, status_code=500, code=500,
+                          detail=str(exc))
+        finally:
+            conn.close()
+        return render("tags.html", request, **page)
+
+    @app.get("/tags/{tag_id}", response_class=HTMLResponse)
+    def tag_page(request: Request, tag_id: str):
+        if tag_id not in tags.REGISTRY:
+            raise HTTPException(status_code=404, detail="no such tag")
+        conn = index.open_readonly(out)
+        if conn is None:
+            return render("empty.html", request)
+        try:
+            page = tags.status(conn, out)
+            info = next(t for t in page["tags"] if t["id"] == tag_id)
+            dist = tags.distribution(conn, tag_id)
+            top = tags.top_maps(conn, tag_id, limit=25)
+        except ValueError as exc:
+            return render("error.html", request, status_code=500, code=500,
+                          detail=str(exc))
+        finally:
+            conn.close()
+        return render("tag.html", request, tag=info, dist=dist, top=top,
+                      peak=max([b["n"] for b in dist["bins"]] or [0]) or 1,
+                      stale=page["stale"], library_maps=page["library_maps"],
+                      refreshed_at=page["refreshed_at"],
+                      small_library=page["small_library"])
 
     # ---------------------------------------------------------- settings --
 
