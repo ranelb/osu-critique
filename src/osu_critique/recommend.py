@@ -50,7 +50,7 @@ import re
 import statistics as st
 from datetime import datetime, timedelta
 
-from . import blacklist, index, library
+from . import aimslop, blacklist, index, library
 
 #: candidate gates (see docs/recommend.md)
 MIN_LENGTH_MS = 60_000
@@ -504,17 +504,27 @@ def _clock(ms) -> str:
     return f"{total // 60}:{total % 60:02d}"
 
 
+#: ``slop`` filter values: show only maps tagged aimslop / hide them (None: tag only)
+SLOP_FILTERS = ("only", "hide")
+
+
 def build(outdir, player: str | None = None, limit: int = 6,
           stretch: float = 0.25, buckets=None, use_blacklist: bool = True,
-          conn=None, log_shown: bool = False) -> dict:
-    """The whole recommendation, as one JSON-serialisable dict."""
+          conn=None, log_shown: bool = False, slop: str | None = None) -> dict:
+    """The whole recommendation, as one JSON-serialisable dict.
+
+    ``slop`` filters on the owner's aimslop tag (``aimslop.py``): ``"only"`` keeps
+    tagged maps, ``"hide"`` drops them, None leaves the pick untouched. The tag is
+    a filter, never a score term; without a trained model it does nothing.
+    """
     own = conn is None
     conn = conn or index.open_readonly(outdir)
     if conn is None:
         return {"player": player, "error": "no index yet — run `osu-critique index`",
                 "recommendations": []}
     try:
-        result = _build(conn, outdir, player, limit, stretch, buckets, use_blacklist)
+        result = _build(conn, outdir, player, limit, stretch, buckets, use_blacklist,
+                        slop)
         if log_shown:
             log_shown_recs(outdir, result)
         return result
@@ -523,7 +533,8 @@ def build(outdir, player: str | None = None, limit: int = 6,
             conn.close()
 
 
-def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict:
+def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist,
+           slop=None) -> dict:
     player = player or default_player(conn)
     library_rows = [dict(r) for r in conn.execute(LIBRARY_SQL)]
     if not library_rows:
@@ -534,6 +545,10 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
                 "`index --rebuild` drops it)", "recommendations": [],
                 "skills": {}}
     stale = _stale_library(library_rows)
+    # the owner's taste tag: absent model = no tag, no filter, nothing in the output
+    slop_model = aimslop.load_model(outdir)
+    tags = aimslop.annotate(library_rows, slop_model) if slop_model else {}
+    slop = slop if slop in SLOP_FILTERS and tags else None
     values_by_md5 = {}
     for row in library_rows:
         values = _dimension_values(row)
@@ -589,6 +604,8 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
     counts = {"new": 0, "improver": 0, "blocked": 0,
               "gated": 0, "played_other": 0, "relax_only": 0,
               "pack": 0, "no_status": 0, "played_set": 0, "old_features": 0}
+    if slop:
+        counts["slop_filtered"] = 0
     for row in library_rows:
         md5 = row["beatmap_md5"]
         sr = _num(row["sr"])
@@ -619,6 +636,11 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
         if status not in library.RECOMMENDABLE:
             # unknown is not "probably fine": only ranked/approved/loved maps
             counts["no_status"] += 1
+            continue
+
+        tag = tags.get(md5)
+        if slop and ((slop == "only") != bool(tag and tag["tag"])):
+            counts["slop_filtered"] += 1
             continue
 
         attempts = history.get(md5)
@@ -669,6 +691,8 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
             "length": _clock(row["length_ms"]),
             **detail,
         })
+        if tag:
+            scored[-1]["aimslop"] = tag
 
     # interleave the buckets instead of letting one score-scale win outright:
     # the three mean different things to a player, and six improvers in a row is
@@ -722,6 +746,9 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
         "skills": profile,
         "recommendations": picked,
         "counts": counts,
+        **({"slop": {"filter": slop, "model": slop_model["name"],
+                     "tag_percentile": slop_model.get("tag_percentile")}}
+           if slop_model else {}),
     }
 
 
@@ -954,8 +981,12 @@ def render_lines(result: dict) -> list[str]:
         lines.append("no candidates — is the library scanned? "
                      "(`osu-critique library scan`)")
     for i, c in enumerate(result["recommendations"], 1):
+        tag = c.get("aimslop")
+        badge = (f"  {aimslop.TAG} {tag['percentile']:.0f}"
+                 f"{' *' if tag['tag'] else ''}") if tag else ""
         lines.append(f"{i}. [{c['bucket']}] {c['artist']} - {c['title']} "
-                     f"[{c['version']}] \u2014 {c['why']}  (score {c['score']:.3f})")
+                     f"[{c['version']}] \u2014 {c['why']}  "
+                     f"(score {c['score']:.3f}){badge}")
     counts = result.get("counts") or {}
     if counts:
         lines.append("pool: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))

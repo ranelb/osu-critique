@@ -37,14 +37,14 @@ from .config import (cache_dir, lazer_files, maps_dir,
                      outdir as _default_outdir, stable_songs)
 from .io import pairing
 from .io.beatmap import build_objects, circle_radius
-from .metrics import classes, geometry, rhythm
+from .metrics import classes, geometry, rhythm, slop
 from .metrics.classes import class_keys
 from .metrics.patterns import add_pattern_labels
 from .metrics.structure import annotate, beat_at_fn
 from .metrics.streams import find_runs
 
 #: bump when a feature's definition changes: rows are re-extracted on next scan
-FEATURE_VERSION = 3   # 2: geometry + tempo block; 3: rosu-pp attributes + pattern-class shares
+FEATURE_VERSION = 4   # 2: geometry + tempo block; 3: rosu-pp attributes + pattern-class shares; 4: slop block
 
 #: angle boundaries for the flow/anti-flow split, in degrees
 FLOW_DEG = 45.0
@@ -271,6 +271,8 @@ def extract(path, md5: str | None = None, want_sr: bool = True) -> dict:
         "sustained_max": max((len(r) for r in runs), default=0),
         "sustained_nps": _median(run_nps),
         "patterns": dict(patterns),
+        # wide-snap chains, required cursor speed, rhythm monotony, slider speed
+        "slop": slop.features(objs, radius),
         # what the runs of notes are: shape x tempo (unlabelled is a valid answer)
         "geometry": {"coverage": round(shape_sum["coverage"], 4),
                      "shapes": shape_sum["shapes"], "labels": by_label},

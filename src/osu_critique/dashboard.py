@@ -288,7 +288,7 @@ def library_state(conn) -> dict:
             "no_sr": summary.get("no_sr", 0)}
 
 
-def build(conn, outdir, settings: dict) -> dict:
+def build(conn, outdir, settings: dict, slop: str | None = None) -> dict:
     """The whole page context: resolved settings, player, and per-widget data."""
     player = player_for(conn, settings)
     library = library_state(conn)
@@ -306,7 +306,7 @@ def build(conn, outdir, settings: dict) -> dict:
         result = recommend.build(
             outdir, player=player, limit=settings["cards"],
             stretch=settings["stretch"], buckets=settings["buckets"], conn=conn,
-            log_shown=True)
+            log_shown=True, slop=slop)
         data["skills"] = result.get("skills") or {}
         data["recommend"] = result
     return {"player": player, "widgets": enabled(settings), "data": data,

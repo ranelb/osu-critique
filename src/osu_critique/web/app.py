@@ -288,13 +288,15 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
     # ------------------------------------------------------------- pages --
 
     @app.get("/", response_class=HTMLResponse)
-    def home(request: Request, open: str | None = None):
+    def home(request: Request, open: str | None = None, slop: str | None = None):
         conn = index.open_readonly(out)
         if conn is None:
             return render("empty.html", request)
         try:
             settings = dashboard.load()
-            page = dashboard.build(conn, out, settings)
+            slop = slop if slop in recommend.SLOP_FILTERS else None
+            page = dashboard.build(conn, out, settings, slop=slop)
+            page["slop_filter"] = slop
             page["toc"] = dashboard.toc(page)
             page["blacklist"] = blacklist.load(out)
         finally:

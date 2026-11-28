@@ -802,6 +802,11 @@ details.more[open] > summary { margin-bottom: .6rem; }
 /* the bucket is a judgement: new = 300, improver = 50 */
 .pill.b-new { color: var(--cyan); border-color: #66ccff4d; }
 .pill.b-improver { color: var(--gold); border-color: #ffcc224d; }
+.pill.b-slop { color: var(--pink-2); border-color: #ff66aa55; margin-right: .4rem; }
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 .7rem; }
+.chip { padding: .12rem .6rem; border: 1px solid var(--line, #ffffff2b); border-radius: 999px;
+  font-size: var(--t-small); color: var(--muted); text-decoration: none; }
+.chip.on { color: var(--pink-2); border-color: #ff66aa66; background: var(--pink-soft); }
 
 /* ---------------------------------------------------------- skill bars --- */
 /* Two rates on one axis, normalised to the worst weakness on the page: the gap
