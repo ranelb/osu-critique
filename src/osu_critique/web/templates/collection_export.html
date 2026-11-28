@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}export {{ rec.folder }} · osu-critique{% endblock %}
+{% block body %}
+<section class="page-head">
+  <div>
+    <h1>exported {{ rec.folder }}</h1>
+    <p class="muted">Files only: nothing was written to the game.
+      {% if not rec.is_latest %}This is not the latest export.{% endif %}</p>
+  </div>
+  <a class="clear" href="/collections">← collections</a>
+</section>
+
+<section class="panel">
+  <h2>Import it (game closed)</h2>
+  <ol class="steps">
+    <li>Close the game.</li>
+    <li>Settings → General → <b>Run setup wizard</b>. Choose <b>Import from previous
+      version</b> and point it at this folder, then tick <b>Collections only</b>:
+      <p><code class="path">{{ rec.path }}</code></p></li>
+    <li>Start the game. The import merges <em>by name</em>: new maps are added, none
+      are ever removed. Maps listed under "remove by hand" below must be deleted
+      from the collection in game.</li>
+  </ol>
+</section>
+
+<section class="panel">
+  <h2>What is in it</h2>
+  <ul class="colls">
+  {% for c in man.collections %}
+    <li>
+      <span class="coll-name">{{ c.name }}</span>
+      <span class="coll-n">{{ c.n }} maps</span>
+      {% if c.new %}<span class="pill">new collection</span>
+      {% else %}<span class="pill good-pill">+{{ c.n_added }}</span>
+        <span class="pill {{ 'warn-pill' if c.n_dropped else '' }}">−{{ c.n_dropped }}</span>{% endif %}
+      {% if c.dropped %}
+      <details class="fold dropped">
+        <summary>remove by hand: {{ c.n_dropped }} map{{ '' if c.n_dropped == 1 else 's' }}</summary>
+        <ul>
+          {% for d in c.dropped %}<li>{{ d.label or d.md5 }}</li>{% endfor %}
+        </ul>
+      </details>
+      {% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+  <p class="fineprint">The same lists are in <code>manifest.json</code> and
+    <code>members/</code> in that folder.</p>
+</section>
+{% endblock %}

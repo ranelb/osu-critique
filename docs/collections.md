@@ -1,6 +1,6 @@
 # Collections: tags, smart collections, export (design)
 
-Status: **design; stages 1-3 (tag registry + rule tags + `/tags`, saved filters + `collections eval`, `collections export`) are implemented, see [tags.md](tags.md), [filters.md](filters.md) and [collection_export.md](collection_export.md); everything else is not.** It builds on the `aimslop`
+Status: **design; stages 1-4 (tag registry + rule tags + `/tags`, saved filters + `collections eval`, `collections export`, the `/collections` page) are implemented, see [tags.md](tags.md), [filters.md](filters.md), [collection_export.md](collection_export.md) and [collections_web.md](collections_web.md); everything else is not.** It builds on the `aimslop`
 tag work (a tag percentile from a collection-trained model, with a local
 sidecar JSON under `out/collections/`) and does not redesign it.
 

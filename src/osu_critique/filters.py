@@ -17,7 +17,7 @@ Rules that make the result trustworthy:
 - members are never stored: they are this evaluation.
 
 The sidecar a saved collection lives in is ``out/filters/<id>.json``
-(``{"name", "filter", "sort"?}``); writing it is stage 4, reading it is here.
+(``{"name", "filter", "sort"?}``); ``save_collection`` writes it (the /collections page), the rest reads it.
 """
 from __future__ import annotations
 
@@ -76,6 +76,58 @@ def load_collection(spec: str, outdir) -> dict:
         raise FilterError(f"{path}: expected an object with a 'filter' key")
     return {"id": cid, "name": doc.get("name") or cid, "filter": doc["filter"],
             "sort": doc.get("sort")}
+
+
+#: ids the web routes use as path words
+RESERVED_IDS = ("new", "exports", "save", "tags")
+
+
+def check_name(name) -> str:
+    """A collection name is exported byte for byte, so it is checked, never
+    trimmed or defaulted. Same rules as ``collection_export._check_name``."""
+    if not isinstance(name, str) or not name:
+        raise FilterError("a collection needs a name")
+    if name != name.strip():
+        raise FilterError("the name has a leading or trailing space; it is "
+                          "exported exactly as typed")
+    if any(ord(c) < 32 for c in name):
+        raise FilterError("the name contains a control character")
+    return name
+
+
+def slug(name: str) -> str:
+    """A file id suggested by a name: lowercase ascii, ``-`` between words.
+    Only the file is named this way; the collection keeps the typed name."""
+    s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return s[:48].strip("-")
+
+
+def save_collection(outdir, cid: str, name: str, flt, sort=None, *,
+                    overwrite: bool = False) -> Path:
+    """Write ``out/filters/<cid>.json``. The filter is validated first; the
+    name is the owner's, exact. Refuses an id that exists unless ``overwrite``,
+    and a name another saved filter already uses (an export would refuse it)."""
+    if not ID_RE.match(cid or "") or cid in RESERVED_IDS:
+        raise FilterError(f"{cid!r} is not a usable id (lowercase letters, "
+                          "digits, '-' and '_'; not a reserved word)")
+    check_name(name)
+    validate(flt)
+    parse_sort(sort)
+    for other in list_collections(outdir):
+        if other["id"] != cid and other.get("name") == name and "error" not in other:
+            raise FilterError(f"the filter {other['id']!r} already uses the "
+                              f"name {name!r}")
+    path = filters_dir(outdir) / f"{cid}.json"
+    if path.exists() and not overwrite:
+        raise FilterError(f"a saved filter with the id {cid!r} exists; pick "
+                          "another file id")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc = {"name": name, "sort": sort or DEFAULT_SORT, "filter": flt}
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n",
+                   encoding="utf-8")
+    tmp.replace(path)
+    return path
 
 
 def list_collections(outdir) -> list[dict]:

@@ -1,0 +1,170 @@
+{% extends "base.html" %}
+{% block title %}{{ st.name or 'new collection' }} · collections · osu-critique{% endblock %}
+{% block scripts %}<script src="/static/htmx.min.js" defer></script>{% endblock %}
+{% block body %}
+<section class="page-head">
+  <div>
+    <h1>{{ st.name or 'new collection' }}</h1>
+    <p class="muted">{% if cid %}Saved as <code>{{ cid }}.json</code>.{% else %}Not saved yet.{% endif %}
+      {% if notes.saved %}<span class="pos">Saved.</span>{% endif %}
+      {% if notes.note == 'unchanged' %}<span class="warn">Nothing changed since the last export, so no new folder was written.</span>{% endif %}</p>
+  </div>
+  <a class="clear" href="/collections">← collections</a>
+</section>
+
+{# ------------------------------------------------------------- preview ---- #}
+<section class="panel" id="preview" aria-live="polite">
+  {% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
+  {% if res %}
+  <div class="pv-head">
+    <div class="pv-count"><b>{{ res.n }}</b> map{{ '' if res.n == 1 else 's' }}
+      <span class="muted">· sorted by {{ res.sort }}{% if res.set_dedupe == 'best' %} · one per set{% endif %}{% if res.comfort_sr is not none %} · comfort {{ res.comfort_sr | star }}{% endif %}</span></div>
+    <div class="pv-actions">
+      <button type="submit" form="builder" formmethod="post" formaction="/collections/save">save</button>
+      {% if cid and not dirty %}
+      <form method="post" action="/collections/{{ cid }}/export" class="inline">
+        <button type="submit" {% if res.n == 0 %}disabled{% endif %}>export</button>
+      </form>
+      {% else %}
+      <button type="button" disabled title="export writes the saved collection: save your changes first">export</button>
+      {% endif %}
+    </div>
+  </div>
+  {% if cid and dirty %}<p class="fineprint">Unsaved changes. Export uses the saved version.</p>{% endif %}
+  {% if exported %}
+  <p class="fineprint">Last export: {{ last_export.folder }}, {{ exported.n }} maps.
+    <a href="/collections/exports/{{ last_export.folder }}">what was in it</a></p>
+  {% endif %}
+  {% for w in res.warnings %}<p class="fineprint warn">{{ w }}</p>{% endfor %}
+  {% if res.n == 0 %}
+  <p class="muted">Nothing matches. Loosen a condition
+    {% if not library.scanned %}(the library was never scanned: <code>osu-critique library scan</code>){% endif %}.</p>
+  {% endif %}
+  <ol class="pv-list">
+  {% for m in shown %}
+    <li>
+      <a class="pv-cover" href="/map/{{ m.beatmap_md5 }}" tabindex="-1" aria-hidden="true"><img src="/api/cover/{{ m.beatmap_md5 }}?size=thumb" alt="" loading="lazy" onerror="this.remove()"></a>
+      <div class="pv-main">
+        <a class="pv-title" href="/map/{{ m.beatmap_md5 }}">{{ m.artist or '?' }} — {{ m.title or '?' }}</a>
+        <span class="rec-ver">[{{ m.version or '?' }}]</span>
+        <div class="pv-meta">
+          {% if m.sr is not none %}<span class="pill star">{{ m.sr | star }}</span>{% endif %}
+          <span>{{ m.length_ms | mmss }}</span>
+          {% if m.bpm %}<span>{{ m.bpm | num(0) }} BPM</span>{% endif %}
+          {% for tid, v in m.tags.items() if v %}
+            {% if v.label is not none %}<span class="pill">{{ tid }}: {{ v.label }}</span>
+            {% else %}<span class="pill {{ 'b-slop' if tid == 'aimslop' }}">{{ tid }} {{ (v.value * 100) | num(0) }}</span>{% endif %}
+          {% endfor %}
+        </div>
+      </div>
+    </li>
+  {% endfor %}
+  </ol>
+  {% if res.n > shown | length %}
+  <p class="fineprint">First {{ shown | length }} of {{ res.n }}. The export has all {{ res.n }}, in this order.</p>
+  {% endif %}
+  {% elif not error %}
+  <p class="muted">Add a condition below and the matching maps appear here.</p>
+  {% endif %}
+</section>
+
+{# ------------------------------------------------------------- builder ---- #}
+<form id="builder" class="panel builder" method="get" action="{{ action }}"
+      hx-get="{{ action }}" hx-trigger="change" hx-target="#preview"
+      hx-select="#preview" hx-swap="outerHTML" hx-push-url="false">
+  <input type="hidden" name="f" value="1">
+  {% if cid %}<input type="hidden" name="id" value="{{ cid }}">{% endif %}
+  {% if st.advanced %}<input type="hidden" name="adv" value="1">{% endif %}
+
+  <div class="bfield">
+    <label class="k" for="b-name">name</label>
+    <input id="b-name" type="text" name="name" value="{{ st.name }}" maxlength="120"
+           placeholder="exactly what the game will show" autocomplete="off">
+    {% if not cid %}
+    <label class="k" for="b-id">file id</label>
+    <input id="b-id" type="text" name="new_id" value="{{ st.new_id if st.new_id else '' }}"
+           placeholder="optional, default from the name" autocomplete="off"
+           pattern="[a-z0-9][a-z0-9_\-]*">
+    {% endif %}
+  </div>
+
+  {% if st.advanced %}
+  <h2>Conditions</h2>
+  <p class="fineprint">This filter uses more than the builder can draw (nesting, <code>not</code>,
+    <code>in</code>, relax-only...). It is kept exactly as saved; edit the file to change it.</p>
+  <pre class="adv">{{ adv_json }}</pre>
+  {% else %}
+  <h2>Conditions
+    <select name="match" aria-label="match all or any">
+      <option value="all" {% if st.match == 'all' %}selected{% endif %}>match all</option>
+      <option value="any" {% if st.match == 'any' %}selected{% endif %}>match any</option>
+    </select></h2>
+
+  {% for r in st.tag_rows %}
+  <div class="brow">
+    <select name="t_tag" aria-label="tag">
+      <option value="">tag…</option>
+      {% for t in tag_choices %}<option value="{{ t.id }}" {% if t.id == r.tag %}selected{% endif %}>{{ t.id }}</option>{% endfor %}
+    </select>
+    <select name="t_op" aria-label="test">
+      {% for v, l in tag_ops %}<option value="{{ v }}" {% if v == r.op %}selected{% endif %}>{{ l }}</option>{% endfor %}
+    </select>
+    <input type="text" name="t_val" value="{{ r.val }}" inputmode="decimal" size="8" list="labels"
+           placeholder="0–100, or a label" aria-label="percentile or label">
+  </div>
+  {% endfor %}
+  <datalist id="labels">{% for l in labels %}<option value="{{ l }}">{% endfor %}</datalist>
+
+  {% for r in st.stat_rows %}
+  <div class="brow">
+    <select name="s_stat" aria-label="stat">
+      <option value="">stat…</option>
+      {% for c in stat_choices %}<option value="{{ c.value }}" {% if c.value == r.stat %}selected{% endif %}>{{ c.label }}</option>{% endfor %}
+    </select>
+    <select name="s_op" aria-label="test">
+      {% for v, l in stat_ops %}<option value="{{ v }}" {% if v == r.op %}selected{% endif %}>{{ l }}</option>{% endfor %}
+    </select>
+    <input type="text" name="s_a" value="{{ r.a }}" inputmode="decimal" size="6" aria-label="value or low">
+    <input type="text" name="s_b" value="{{ r.b }}" inputmode="decimal" size="6" aria-label="high (between / comfort)" placeholder="high">
+  </div>
+  {% endfor %}
+  <p class="fineprint">Percentiles are ranks inside your library (90 = top tenth). “Within ± of your
+    comfort” takes offsets in stars, e.g. −0.5 and 0.5.</p>
+
+  <div class="bfield">
+    <span class="k">status</span>
+    <span class="bchecks">
+    {% for s in statuses %}
+      <label class="check"><input type="checkbox" name="status" value="{{ s }}" {% if s in st.status %}checked{% endif %}> {{ s }}</label>
+    {% endfor %}
+    </span>
+  </div>
+  <div class="bfield">
+    <label class="k" for="b-played">played</label>
+    <select id="b-played" name="played">
+      {% for v, l in played_choices %}<option value="{{ v }}" {% if v == st.played %}selected{% endif %}>{{ l }}</option>{% endfor %}
+    </select>
+    <label class="check"><input type="checkbox" name="dedupe" value="1" {% if st.dedupe %}checked{% endif %}> one difficulty per set (the best)</label>
+  </div>
+  {% endif %}
+
+  <div class="bfield">
+    <label class="k" for="b-sort">sort</label>
+    <select id="b-sort" name="sort_key">
+      {% for c in sort_choices %}<option value="{{ c.value }}" {% if c.value == st.sort_key %}selected{% endif %}>{{ c.label }}</option>{% endfor %}
+    </select>
+    <select name="sort_dir" aria-label="direction">
+      <option value="desc" {% if st.sort_dir == 'desc' %}selected{% endif %}>high first</option>
+      <option value="asc" {% if st.sort_dir == 'asc' %}selected{% endif %}>low first</option>
+    </select>
+  </div>
+
+  <div class="form-actions">
+    <button type="submit" class="ghost">update preview</button>
+    {% if not st.advanced %}
+    <button type="submit" name="add" value="tag" class="link">+ tag condition</button>
+    <button type="submit" name="add" value="stat" class="link">+ stat condition</button>
+    {% endif %}
+  </div>
+</form>
+{% endblock %}
