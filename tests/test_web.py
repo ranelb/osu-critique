@@ -681,7 +681,16 @@ def test_feed_falls_back_to_text_for_a_digest_without_a_sidecar(tmp_path):
 def test_feed_is_empty_before_the_first_digest(client):
     r = client.get("/feed")
     assert r.status_code == 200
-    assert "No digests yet" in r.text
+    assert "No digest with plays in it yet" in r.text
+
+
+def test_feed_hides_digests_with_no_plays(tmp_path):
+    out = build_corpus(tmp_path)
+    from osu_critique import digest
+    digest.build(outdir=out, since="2999-01-01T00:00:00", ingest_first=False)
+    page = TestClient(create_app(outdir=out, index_on_boot=False)).get("/feed").text
+    assert 'class="digest-head"' not in page
+    assert "1 empty one hidden" in page
 
 
 def test_nav_links_the_feed(client):
@@ -709,7 +718,9 @@ def test_the_feed_can_run_a_digest(monkeypatch, tmp_path):
     assert "ingest" in calls                     # it did try to ingest first
     assert list((out / "digests").glob("*.md")), "a digest was written"
     page = client.get("/feed").text
-    assert 'class="digest-head"' in page
+    # nothing was played since the marker, so the digest is written but not shown
+    assert 'class="digest-head"' not in page
+    assert "empty one" in page
 
 
 def test_a_failing_digest_reports_why(monkeypatch, tmp_path):
@@ -1202,3 +1213,44 @@ def test_the_listing_card_carries_the_dense_row_bits(client):
     assert 'class="row-version"' in page
     # the desktop cover markup is untouched
     assert 'class="cover-badges"' in page
+
+
+# ------------------------------------------------------------ the cut-down --
+
+def test_target_is_the_critiques_primary_note_and_a_few_rows():
+    from osu_critique.web import data
+    secs = [{"id": "form", "items": []},
+            {"id": "patterns", "items": [
+                {"kind": "note", "tone": "warn", "text": "work on X"},
+                {"kind": "table", "columns": ["a"], "rows": [[i] for i in range(9)]}]}]
+    t = data._target(secs)
+    assert t["note"]["text"] == "work on X"
+    assert len(t["rows"]) == 4
+    assert data._target([{"id": "patterns", "items": []}]) is None
+    assert data._target([]) is None
+
+
+def test_run_page_target_block_is_open_when_there_is_a_target(monkeypatch, client):
+    from osu_critique.web import data
+    monkeypatch.setattr(data, "_target", lambda secs: {
+        "note": {"kind": "note", "tone": "warn", "text": "primary target here"},
+        "columns": ["a"], "rows": [["r1"]]})
+    page = client.get("/run/" + "2" * 32).text
+    opening = page.split('<details class="panel fold" id="target"')[1].split(">")[0]
+    assert "open" in opening
+    assert "primary target here" in page
+    # it comes before the heavy blocks
+    assert page.index('id="target"') < page.index('id="chart"')
+
+
+def test_cross_attempt_keeps_at_most_three_moves(client):
+    page = client.get(f"/map/{MAP_A}").text
+    if "biggest moves" in page:
+        table = page.split("biggest moves")[1].split("</table>")[0]
+        assert table.count("<tr>") <= 3
+    assert "00000000" not in page            # no raw float noise
+
+
+def test_maps_listing_is_capped_per_page(tmp_path):
+    from osu_critique.web import data
+    assert 0 < data.MAPS_PER_PAGE <= 100

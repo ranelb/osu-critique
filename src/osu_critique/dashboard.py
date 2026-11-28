@@ -18,9 +18,9 @@ from __future__ import annotations
 import json
 import os
 import statistics as st
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 
-from . import config, digest, recommend
+from . import config, recommend
 
 SETTINGS_VERSION = 1
 
@@ -28,20 +28,17 @@ SETTINGS_VERSION = 1
 #: (days for the calendar, weeks for the trend, rows for the recent list); an
 #: empty list means the widget has no window knob.
 WIDGETS = (
-    {"id": "form", "label": "form", "windows": (), "window": None},
-    {"id": "recommend", "label": "recommendations", "windows": (), "window": None},
-    {"id": "skills", "label": "skill profile", "windows": (), "window": None},
+    {"id": "recommend", "label": "play next", "windows": (), "window": None},
     {"id": "weakspots", "label": "weak spots", "windows": (), "window": None},
-    {"id": "trend", "label": "accuracy & UR", "windows": (13, 26), "window": 26},
-    {"id": "calendar", "label": "activity", "windows": (91, 182), "window": 182},
-    {"id": "recent", "label": "recently played", "windows": (10, 20), "window": 10},
-    {"id": "whatsnew", "label": "what's new", "windows": (), "window": None},
+    {"id": "trend", "label": "accuracy per week", "windows": (13, 26), "window": 26},
 )
 WIDGET_IDS = tuple(w["id"] for w in WIDGETS)
 _BY_ID = {w["id"]: w for w in WIDGETS}
 
 STRETCH_CHOICES = (0.0, 0.25, 0.5, 0.75, 1.0)
 CARD_CHOICES = (3, 6, 9)
+#: cards shown open under "Play next"; any further picks sit in a fold
+SHOWN_CARDS = 3
 BUCKETS = ("new", "improver")
 
 FORM_WINDOWS = (30, 90)
@@ -56,7 +53,7 @@ def defaults() -> dict:
         "schema_version": SETTINGS_VERSION,
         "player": "",                     # "" = the most-run player in the corpus
         "stretch": 0.25,
-        "cards": 6,
+        "cards": 3,
         "buckets": list(BUCKETS),
         "widgets": [{"id": w["id"], "on": True, "window": w["window"]}
                     for w in WIDGETS],
@@ -207,25 +204,24 @@ def form(conn, player) -> dict:
     return out
 
 
-def hero(conn, player, window: int = 30) -> dict | None:
-    """What the page opens on: the last play, the window's figures, and the
-    median they are read against.
+def hero(conn, player) -> dict | None:
+    """One line: when you last played and the 90-day form behind it.
 
-    The 30-day block is the same numbers the form widget prints, so the hero
-    never contradicts it; the median is what lets one figure be coloured
-    (above or below your own baseline) instead of decorating three of them.
+    The 30-day figures appear only when the window is not empty; a dashboard
+    that opens on "0 plays, -%" after a break says nothing and hides the picks.
     """
     rows = _play_rows(conn, player)
     if not rows:
         return None
     last = rows[0]
-    figures = form(conn, player)[str(window)]
-    plays_by_day = figures["plays"] / window if window else None
+    figures = form(conn, player)
+    when = _parse(last["played_at"])
+    days = max(0, (datetime.now() - when).days) if when else None
     return {
         "player": player,
-        "window": window,
-        "figures": figures,
-        "per_day": round(plays_by_day, 1) if plays_by_day else None,
+        "last_days": days,
+        "recent": figures["30"] if figures["30"]["plays"] else None,
+        "form": figures["90"],
         "last": {
             "run_id": last["run_id"],
             "beatmap_md5": last["beatmap_md5"],
@@ -235,7 +231,6 @@ def hero(conn, player, window: int = 30) -> dict | None:
             "mods": last["mod_string"] or "NM",
         },
     }
-
 
 
 def trend(conn, player, weeks: int) -> dict:
@@ -278,70 +273,6 @@ def trend(conn, player, weeks: int) -> dict:
             "best": max(points, key=lambda p: p["accuracy"] or 0) if points else None}
 
 
-def calendar(conn, player, days: int) -> dict:
-    """A per-day play count grid, Monday-first, ending today."""
-    today = date.today()
-    start = today - timedelta(days=days - 1)
-    start -= timedelta(days=start.weekday())          # snap back to a Monday
-    counts: dict[str, int] = {}
-    for row in conn.execute(
-            "SELECT substr(played_at, 1, 10) AS day, COUNT(*) AS n FROM runs "
-            "WHERE player = ? AND played_at >= ? GROUP BY day",
-            (player, start.isoformat())):
-        counts[row["day"]] = row["n"]
-    top = max(counts.values(), default=0)
-    weeks, week = [], []
-    cursor = start
-    while cursor <= today:
-        n = counts.get(cursor.isoformat(), 0)
-        level = 0 if not n else max(1, min(4, round(4 * n / top)))
-        week.append({"date": cursor.isoformat(), "n": n, "level": level,
-                     "future": cursor > today})
-        if len(week) == 7:
-            weeks.append(week)
-            week = []
-        cursor += timedelta(days=1)
-    if week:
-        weeks.append(week)
-    total = sum(counts.values())
-    active = sum(1 for n in counts.values() if n)
-    return {"weeks": weeks, "total": total, "active_days": active,
-            "max": top, "start": start.isoformat(), "end": today.isoformat(),
-            "avg_per_active": round(total / active, 1) if active else None}
-
-
-def recent(conn, player, limit: int) -> list[dict]:
-    rows = _play_rows(conn, player, limit=limit)
-    return [{
-        "run_id": r["run_id"], "beatmap_md5": r["beatmap_md5"],
-        "map": r["map_name"], "played_at": r["played_at"],
-        "accuracy": r["accuracy"], "mods": r["mod_string"] or "NM",
-        "ur": r["ur"], "relax": bool(r["is_relax"]),
-    } for r in rows]
-
-
-def whatsnew(conn, outdir, player) -> dict:
-    """The newest digest, plus how many plays it has not seen."""
-    items = digest.load_digests(outdir)
-    marker, _epoch = digest.last_digest(outdir)
-    n_new = 0
-    if player:
-        sql = "SELECT COUNT(*) FROM runs WHERE player = ?"
-        args = [player]
-        if marker:
-            sql += " AND played_at > ?"
-            args.append(marker)
-        n_new = conn.execute(sql, args).fetchone()[0]
-    latest = items[0] if items else None
-    return {
-        "digest": latest,
-        "n_digests": len(items),
-        "n_new": n_new,
-        "marker": marker,
-        "library": library_state(conn),
-    }
-
-
 def library_state(conn) -> dict:
     """Whether the map library was ever scanned — the recommender's fuel."""
     from . import library
@@ -360,28 +291,18 @@ def library_state(conn) -> dict:
 def build(conn, outdir, settings: dict) -> dict:
     """The whole page context: resolved settings, player, and per-widget data."""
     player = player_for(conn, settings)
+    library = library_state(conn)
     if player is None:
         return {"player": None, "widgets": enabled(settings), "data": {},
-                "library": library_state(conn)}
+                "library": library}
     on = {w["id"] for w in enabled(settings)}
     windows = {w["id"]: w["window"] for w in settings["widgets"]}
-    data: dict = {}
-
-    if "form" in on:
-        data["form"] = form(conn, player)
-    data["hero"] = hero(conn, player)
+    data: dict = {"hero": hero(conn, player)}
     if "trend" in on:
         data["trend"] = trend(conn, player, windows.get("trend") or 26)
-    if "calendar" in on:
-        data["calendar"] = calendar(conn, player, windows.get("calendar") or 182)
-    if "recent" in on:
-        data["recent"] = recent(conn, player, windows.get("recent") or 10)
-    if "whatsnew" in on:
-        data["whatsnew"] = whatsnew(conn, outdir, player)
-
     # the recommender produces the profile and the cards in one pass; only pay
     # for it when a widget actually shows either half of it
-    if on & {"skills", "weakspots", "recommend"}:
+    if on & {"weakspots", "recommend"}:
         result = recommend.build(
             outdir, player=player, limit=settings["cards"],
             stretch=settings["stretch"], buckets=settings["buckets"], conn=conn,
@@ -389,8 +310,8 @@ def build(conn, outdir, settings: dict) -> dict:
         data["skills"] = result.get("skills") or {}
         data["recommend"] = result
     return {"player": player, "widgets": enabled(settings), "data": data,
-            "library": data.get("whatsnew", {}).get("library")
-            or library_state(conn), "settings": settings}
+            "library": library, "settings": settings,
+            "shown_cards": SHOWN_CARDS}
 
 
 def toc(page: dict) -> list[dict]:
@@ -401,12 +322,7 @@ def toc(page: dict) -> list[dict]:
         wid = widget["id"]
         count = None
         if wid == "recommend":
-            count = len((data.get("recommend") or {}).get("recommendations") or [])
-        elif wid == "skills":
-            count = len((data.get("skills") or {}).get("weaknesses") or [])
-        elif wid == "recent":
-            count = len(data.get("recent") or [])
-        elif wid == "calendar":
-            count = (data.get("calendar") or {}).get("total")
+            count = min(SHOWN_CARDS,
+                        len((data.get("recommend") or {}).get("recommendations") or []))
         out.append({"id": f"w-{wid}", "label": _BY_ID[wid]["label"], "count": count})
     return out

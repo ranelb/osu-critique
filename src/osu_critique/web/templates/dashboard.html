@@ -22,44 +22,17 @@
 
 {% set h = data.hero %}
 {% if h %}
-{# The page opens on the map you played last: the subject is a game about these
-   images, so the art is the backdrop and the numbers sit on it directly. #}
-<section class="hero" id="hero">
-  <div class="hero-art" aria-hidden="true">
-    <img src="/api/cover/{{ h.last.beatmap_md5 }}?size=hero" alt="">
-  </div>
-  <div class="hero-veil" aria-hidden="true"></div>
-  <div class="hero-body">
-    <p class="hero-eyebrow">
-      <b>{{ h.player }}</b> · last {{ h.window }} days,
-      {{ h.figures.maps }} map{{ '' if h.figures.maps == 1 else 's' }}
-    </p>
-    <div class="hero-figures">
-      {% set f = h.figures %}
-      <div class="hfig lead{% if f.accuracy is not none and f.accuracy_median is not none and f.accuracy >= f.accuracy_median %} above{% endif %}">
-        <span class="n">{{ f.accuracy | num(2) }}<u>%</u></span>
-        <span class="l">accuracy per play ·
-          <b>median {{ f.accuracy_median | num(1) }}</b></span>
-      </div>
-      <div class="hfig">
-        <span class="n">{{ f.ur | num(1) }}</span>
-        <span class="l">unstable rate · <b>median</b></span>
-      </div>
-      <div class="hfig">
-        <span class="n">{{ f.plays }}</span>
-        <span class="l">plays · <b>{{ h.per_day | num(0) }} a day</b></span>
-      </div>
-    </div>
-    <div class="hero-last">
-      <p class="hero-when">last played {{ h.last.played_at | ago }}</p>
-      <a class="hero-song" href="/run/{{ h.last.run_id }}">
-        {{ h.last.map }}
-        <span class="hero-mods">{{ h.last.mods }} · {{ h.last.accuracy | pct }}</span>
-      </a>
-      {{ open_in_osu(h.last.beatmap_md5, '/', 'play in osu!') }}
-    </div>
-  </div>
-</section>
+{# One line. The 30-day window is quoted only when something happened in it. #}
+<p class="hero-line" id="hero">
+  <b>{{ h.player }}</b> <span class="sep">·</span>
+  {% if h.last_days is none %}Last play unknown{% elif h.last_days == 0 %}Played today{% else %}Last play {{ h.last_days }} d ago{% endif %}:
+  <a href="/run/{{ h.last.run_id }}">{{ h.last.map }}</a>
+  <span class="muted">{{ h.last.mods }} · {{ h.last.accuracy | pct }}</span>
+  <span class="sep">·</span>
+  {% if h.recent %}30 d: {{ h.recent.plays }} plays, {{ h.recent.accuracy | num(1) }}%
+  <span class="sep">·</span>{% endif %}
+  90 d: {{ h.form.plays }} plays, {{ h.form.accuracy | num(1) }}%
+</p>
 {% else %}
 <section class="page-head">
   <div><h1>dashboard</h1><p class="muted">no runs yet — analyze one to see it here</p></div>

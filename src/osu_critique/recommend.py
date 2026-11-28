@@ -609,6 +609,7 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
             "status": status,
             "score": round(score, 6),
             "weakness": weakness,
+            "evidence": _evidence(weakness, values),
             "why": _why(row, values, bucket, detail, weakness),
             # the card builds its own evidence line from these, so a number can
             # carry a colour without parsing the sentence back apart
@@ -825,6 +826,27 @@ def _similarity(weaknesses, values, rankings):
         if factor > best_factor:
             best, best_factor = w, factor
     return best, round(best_factor, 4)
+
+
+def _evidence(weakness, values) -> dict | None:
+    """What *this map* holds of the weakness it is picked for, against what an
+    average play of yours holds (the split is the median of your runs).
+
+    The profile line says "you miss more on curvy maps"; this one says how curvy
+    this map is, so six cards stop reading as one sentence.
+    """
+    if weakness is None:
+        return None
+    key = weakness["key"]
+    here = values.get(key)
+    if here is None:
+        return None
+
+    def fmt(x):
+        return f"{x:.2f}" if key == "slider_factor" else f"{100 * x:.0f}%"
+
+    return {"key": key, "label": weakness["label"], "map": fmt(here),
+            "typical": fmt(weakness["split"]), "side": weakness["bad_side"]}
 
 
 def _why(row, values, bucket, detail, weakness) -> str:

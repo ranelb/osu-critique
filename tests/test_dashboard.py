@@ -136,7 +136,7 @@ def test_dashboard_is_the_home_page_and_maps_moved(client):
     # the h1 is the page's name for a screen reader; sighted readers get the
     # hero, which is the numbers, not a label saying "dashboard"
     assert '<h1 class="sr-only">dashboard</h1>' in home.text
-    assert 'class="hero"' in home.text
+    assert 'class="hero-line"' in home.text
     assert 'class="card"' not in home.text
     maps = client.get("/maps")
     assert maps.status_code == 200
@@ -193,14 +193,14 @@ def test_unscanned_library_hint_when_runs_exist_but_maps_do_not(tmp_path, settin
 # ---------------------------------------------------------------- settings --
 
 def test_a_disabled_widget_disappears_from_the_page(client):
-    r = client.post("/settings", data={"w:form": "on", "player": "",
+    r = client.post("/settings", data={"w:recommend": "on", "player": "",
                                        "stretch": "0.5", "cards": "6",
                                        "bucket": ["new", "improver"]},
                     follow_redirects=False)
     assert r.status_code in (302, 303)
     html = client.get("/").text
-    assert ids(html) == ["w-form"]
-    assert "w-calendar" not in html
+    assert ids(html) == ["w-recommend"]
+    assert "w-trend" not in html
 
 
 def test_order_follows_the_settings_file(client, settings_file):
@@ -220,12 +220,12 @@ def test_moving_a_widget_up_keeps_the_other_controls(client, settings_file):
             "bucket": ["new", "improver"]}
     for w in doc["widgets"]:
         data[f"w:{w['id']}"] = "on"
-    data["move:recent"] = "up"
+    data["move:trend"] = "up"
     r = client.post("/settings", data=data, follow_redirects=False)
     assert r.status_code in (302, 303)
     saved = json.loads(settings_file.read_text())
     order = [w["id"] for w in saved["widgets"]]
-    assert order.index("recent") == order.index("calendar") - 1
+    assert order.index("trend") == order.index("weakspots") - 1
     assert all(w["on"] for w in saved["widgets"])
 
 
@@ -234,14 +234,14 @@ def test_a_toggle_and_a_move_in_one_submit(client, settings_file):
     settings_file.parent.mkdir(parents=True, exist_ok=True)
     settings_file.write_text(json.dumps(doc))
     data = {"player": "", "stretch": "0.5", "cards": "6",
-            "bucket": ["new"], "move:skills": "up"}
+            "bucket": ["new"], "move:weakspots": "up"}
     for w in doc["widgets"]:
-        if w["id"] != "whatsnew":
+        if w["id"] != "trend":
             data[f"w:{w['id']}"] = "on"
     client.post("/settings", data=data, follow_redirects=False)
     saved = json.loads(settings_file.read_text())
-    assert [w["id"] for w in saved["widgets"]][1] == "skills"
-    assert not next(w for w in saved["widgets"] if w["id"] == "whatsnew")["on"]
+    assert [w["id"] for w in saved["widgets"]][0] == "weakspots"
+    assert not next(w for w in saved["widgets"] if w["id"] == "trend")["on"]
     assert saved["buckets"] == ["new"]
 
 
@@ -255,11 +255,11 @@ def test_malformed_settings_file_still_renders_the_defaults(client, settings_fil
 def test_unknown_ids_are_ignored_and_missing_ones_defaulted(client, settings_file):
     settings_file.parent.mkdir(parents=True, exist_ok=True)
     settings_file.write_text(json.dumps({
-        "widgets": [{"id": "form", "on": True, "window": None},
+        "widgets": [{"id": "weakspots", "on": True, "window": None},
                     {"id": "wat", "on": False, "window": 3}],
     }))
     saved = dashboard.load()
-    assert [w["id"] for w in saved["widgets"]][0] == "form"
+    assert [w["id"] for w in saved["widgets"]][0] == "weakspots"
     assert "wat" not in [w["id"] for w in saved["widgets"]]
     assert len(saved["widgets"]) == len(ALL_WIDGETS)
 
@@ -268,7 +268,7 @@ def test_out_of_range_controls_are_clamped():
     doc = dashboard.normalise({"stretch": 9, "cards": 42,
                                "buckets": ["nonsense"], "player": "  x  "})
     assert doc["stretch"] == 1.0
-    assert doc["cards"] == 6
+    assert doc["cards"] == 3     # out of the offered 3/6/9: the default
     assert doc["buckets"] == ["new", "improver"]
     assert doc["player"] == "x"
 
@@ -283,7 +283,7 @@ def test_a_window_not_offered_falls_back(tmp_path):
 
 
 def test_reset_restores_defaults(client, settings_file):
-    client.post("/settings", data={"w:form": "on", "reset": "1"},
+    client.post("/settings", data={"w:recommend": "on", "reset": "1"},
                 follow_redirects=False)
     saved = json.loads(settings_file.read_text())
     assert [w["id"] for w in saved["widgets"]] == ALL_WIDGETS
@@ -571,3 +571,53 @@ def test_the_map_page_offers_the_game_link_both_ways(client):
     # the raw protocol link stays for a page served from another machine
     assert 'href="osu://b/555001"' in page
     assert "direct link" in page
+
+
+# ------------------------------------------------------------- the cut-down --
+
+def test_removed_widgets_stay_removed(client, settings_file):
+    # an old settings file still names them: they are dropped, not a 500
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
+    settings_file.write_text(json.dumps({"widgets": [
+        {"id": "calendar", "on": True}, {"id": "recent", "on": True},
+        {"id": "whatsnew", "on": True}, {"id": "form", "on": True},
+        {"id": "skills", "on": True}]}))
+    assert [w["id"] for w in dashboard.load()["widgets"]] == ALL_WIDGETS
+    html = client.get("/").text
+    for gone in ("w-calendar", "w-recent", "w-whatsnew", "w-form", "w-skills"):
+        assert f'id="{gone}"' not in html
+
+
+def test_play_next_shows_three_cards_each_with_evidence(client):
+    html = client.get("/").text
+    assert html.count('class="rec-why"') <= dashboard.SHOWN_CARDS
+    assert "New Map" in html
+    assert "never played" in html or "play it through" in html
+
+
+def test_hero_is_one_line_without_an_empty_30_day_window(tmp_path, settings_file):
+    out = tmp_path / "out"
+    out.mkdir()
+    doc = metrics_doc("old0", MAP_PLAYED, 0.9, ago(45))
+    path = out / "old0_metrics.json"
+    path.write_text(json.dumps(doc))
+    index.upsert_run(doc, path, outdir=out)
+    html = TestClient(create_app(outdir=out, index_on_boot=False)).get("/").text
+    assert 'class="hero-line"' in html
+    assert "Last play 45 d ago" in html
+    assert "30 d:" not in html and "0 plays" not in html
+    assert "90 d:" in html
+
+
+def test_hero_quotes_30_days_when_there_were_plays(client):
+    assert "30 d:" in client.get("/").text
+
+
+def test_recommend_picks_carry_structured_evidence():
+    from osu_critique import recommend
+    w = {"key": "aim_weight", "label": "aim weight", "bad_side": "high",
+         "split": 2.0}
+    ev = recommend._evidence(w, {"aim_weight": 3.0})
+    assert ev["key"] == "aim_weight"
+    assert ev["side"] == "high"
+    assert ev["map"] is not None and ev["typical"] is not None

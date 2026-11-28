@@ -30,7 +30,8 @@
     </p>
   </div>
   <div class="feed-actions">
-    <span class="fineprint">{{ items | length }} digest{{ '' if items | length == 1 else 's' }}</span>
+    <span class="fineprint">{{ items | length }} digest{{ '' if items | length == 1 else 's' }}{% if n_empty %}
+      · {{ n_empty }} empty one{{ '' if n_empty == 1 else 's' }} hidden{% endif %}</span>
     <form method="post" action="/feed/digest" id="digest-form">
       <button type="submit" id="digest-run">digest now</button>
     </form>
@@ -174,8 +175,8 @@
 </article>
 {% else %}
 <section class="panel">
-  <p class="muted">No digests yet. Run <code>osu-critique digest</code> to ingest new
-    replays and write one.</p>
+  <p class="muted">No digest with plays in it yet. Run <code>osu-critique digest</code>
+    to ingest new replays and write one.</p>
 </section>
 {% endfor %}
 {% endblock %}
