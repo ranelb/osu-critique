@@ -294,6 +294,27 @@ def test_trust_block_flags_a_partial_play(tmp_path):
     assert any("ends before the map" in n for n in trust["notes"])
 
 
+def test_trust_block_refuses_drift_only_play(tmp_path):
+    """The judge gate: a play that is not failed, not a version mismatch, but whose
+    recorded counts the judge cannot reproduce must be ``trustworthy: false``.
+
+    Runs that used to serve as the gate on a local corpus read trustworthy once the
+    judge improved, so the gate lives in a synthetic fixture whose drift is fixed by
+    construction (clean play, recorded 12/2/1/5)."""
+    replay, map_path = FIX / "synth_drift.osr", FIX / "synth_drift.osu"
+    if not replay.exists():
+        pytest.skip("synth_drift not generated")
+    metrics = analyze(str(replay), str(map_path), tag="synth_drift",
+                      outdir=str(tmp_path), console=False)
+    trust = metrics["trust"]
+    assert metrics["failed_play"] is False
+    assert not metrics.get("map_version_mismatch")
+    assert trust["within_tolerance"] is False
+    assert trust["trustworthy"] is False
+    assert trust["count_deltas"]["miss"] == -5
+    assert any("judgement differs" in n for n in trust["notes"])
+
+
 def test_deterministic_report_shows_the_trust_note(tmp_path):
     """A play the judge cannot reproduce must not read like a clean analysis."""
     from osu_critique.cli import render_report

@@ -399,7 +399,10 @@ lazer exports with float life-bar offsets and 112 relax/AP plays skipped).
 Untrustworthy by the trust block (drift only): 53 -> 35. 19 plays flipped to
 trustworthy (all spinner plays, L1 down), 1 flipped the other way (a 16-spinner
 map where the game rated spinners below what the cursor rotation says); the
-failed-play and 176-object-drift runs stay `trustworthy: false`.
+the failed-play run stays `trustworthy: false`. The drift-only runs used as a
+local gate were later fixed by the note lock and now read trustworthy, so the
+drift gate is the synthetic `synth_drift` fixture (clean play, recorded counts
+it cannot reproduce), asserted in `tests/test_golden.py`.
 
 **Spinner rating.** The game rates a spinner by rotation / required spins
 (`required = int(map_seconds * DifficultyRange(OD, 1.5, 2.5, 3.75))`; 1 -> 300,
