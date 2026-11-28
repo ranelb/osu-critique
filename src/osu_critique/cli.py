@@ -18,7 +18,8 @@ Subcommands:
   aimslop train|status|top               owner-trained taste tag (needs a collection sidecar)
   blacklist add|rm|list                  maps/sets the recommender must never suggest
   tags refresh|status                    rule tags per map (streamy, jumpy, ...) in the index
-  collections list|eval                  saved JSON filters evaluated over the library
+  collections list|eval|export           saved JSON filters evaluated over the library;
+                                         export writes versioned collection.db/.osdb folders
   serve   [--host] [--port]              run the local web frontend (needs [web])
   annotate add|list|rm                   human notes the coach reads (map or run scoped)
   export  [--install|--run]              opt-in replay export from the osu! database
@@ -481,6 +482,8 @@ def cmd_collections(args):
             print(f"  {it['id']:<20} " + (f"! {it['error']}" if "error" in it
                                            else it["name"]))
         return 0
+    if args.action == "export":
+        return _collections_export(args, out)
     if not args.filter and not args.collection:
         print("error: give a collection id/path or --filter JSON", file=sys.stderr)
         return 2
@@ -513,6 +516,43 @@ def cmd_collections(args):
         print(json.dumps(res, indent=2, sort_keys=True))
     else:
         print(filters.render_text(res, name))
+    return 0
+
+
+def _collections_export(args, out):
+    from . import collection_export as ce, filters, index
+
+    ids = list(args.collection)
+    if args.all:
+        ids += [c["id"] for c in filters.list_collections(out)
+                if "error" not in c and c["id"] not in ids]
+    conn = index.open_readonly(out)
+    if conn is None:
+        print("error: no index yet; run `osu-critique index` and `library scan`",
+              file=sys.stderr)
+        return 2
+    try:
+        when = ce.parse_date(args.date) if args.date else None
+        pl, folder = ce.run(conn, out, ids, player=args.player, when=when,
+                            force=args.force, dry_run=args.dry_run)
+    except (ce.ExportError, filters.FilterError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        conn.close()
+    if args.json:
+        print(json.dumps({"folder": pl["folder"], "written": str(folder) if folder else None,
+                          "changed": pl["changed"], "previous": pl["previous"],
+                          "warnings": pl["warnings"],
+                          "collections": [{k: c[k] for k in ("id", "name", "filter_hash", "new", "added", "dropped")}
+                                          | {"n": len(c["members"])} for c in pl["collections"]]},
+                         indent=2, sort_keys=True))
+    else:
+        print(ce.render_plan(pl, folder))
+        if folder is None:
+            print("\ndry run: nothing written" if args.dry_run else
+                  "\nnothing changed since the last export; nothing written "
+                  "(--force to write a new version anyway)")
     return 0
 
 
@@ -1450,6 +1490,23 @@ def main(argv=None):
     c.add_argument("--limit", type=int, default=None)
     c.add_argument("--json", action="store_true",
                    help="deterministic machine-readable output")
+    c.add_argument("--outdir", default=None)
+    c.set_defaults(func=cmd_collections)
+
+    c = co.add_parser("export", help="write a new versioned export folder "
+                                     "(collection.db + .osdb) under "
+                                     "out/collections/exports/")
+    c.add_argument("collection", nargs="*", help="saved filter ids under out/filters/")
+    c.add_argument("--all", action="store_true", help="every saved filter")
+    c.add_argument("--player", default=None,
+                   help="player for played/relax_only/around_comfort")
+    c.add_argument("--date", default=None, metavar="YYYY-MM-DD",
+                   help="date in the folder name and osdb header (default: today)")
+    c.add_argument("--force", action="store_true",
+                   help="write a new version even if nothing changed")
+    c.add_argument("--dry-run", action="store_true",
+                   help="print the diff against LATEST, write nothing")
+    c.add_argument("--json", action="store_true")
     c.add_argument("--outdir", default=None)
     c.set_defaults(func=cmd_collections)
 

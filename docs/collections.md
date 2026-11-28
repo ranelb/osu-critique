@@ -1,6 +1,6 @@
 # Collections: tags, smart collections, export (design)
 
-Status: **design; stages 1-2 (tag registry + rule tags + `/tags`, saved filters + `collections eval`) are implemented in an open PR, see [tags.md](tags.md) and [filters.md](filters.md); everything else is not.** It builds on the `aimslop`
+Status: **design; stages 1-3 (tag registry + rule tags + `/tags`, saved filters + `collections eval`, `collections export`) are implemented, see [tags.md](tags.md), [filters.md](filters.md) and [collection_export.md](collection_export.md); everything else is not.** It builds on the `aimslop`
 tag work (a tag percentile from a collection-trained model, with a local
 sidecar JSON under `out/collections/`) and does not redesign it.
 
@@ -226,15 +226,46 @@ osu-critique writes **files**, never the game's database.
 
 ### What lazer can take
 
-- Lazer has no in-app "import collection" button. Its built-in importer runs
-  only from the first-time-setup wizard ("import from previous version"),
-  pointed at a folder that holds a stable-format `collection.db`. It merges by
-  collection name, never deletes, and dedupes md5s.
+Verified against the game's source (ppy/osu `master`, read 2026-11-28):
+
+- Lazer has no in-app "import collection" button. Its built-in importer
+  (`LegacyCollectionImporter`) runs only from the first-time-setup wizard
+  ("import from previous version", re-openable from Settings, General, Run
+  setup wizard), pointed at a folder. It reads a file named exactly
+  `collection.db` in that folder, merges by collection name (existing names get
+  the missing md5s appended), never deletes, and dedupes md5s.
+- **The folder is only accepted if it looks like a stable install**
+  (`LegacyImportManager.IsUsableForStableImport`): it must contain an
+  `osu!.*.cfg`, or a `Songs` or `Skins` directory. A folder holding only
+  `collection.db` is rejected by the folder picker. So every export folder
+  carries an **empty `Songs/` directory**; with no `osu!.*.cfg` lazer falls back
+  to `<folder>/Songs`, which has no beatmaps, so the beatmap pass has nothing to
+  do. The collections pass is chained after the beatmap pass whether or not
+  Beatmaps is ticked, so tick **Collections only**.
+- Not verified at runtime (this repo never opens the game): that the wizard run
+  over the empty `Songs/` completes without a notification error. The source
+  says it does (`ImportFromStableAsync` imports an empty list); the first real
+  import is the test.
 - Third-party importers exist that read `collection.db` or `.osdb` and write
   only the collection table of a closed game, with a backup, a schema/version
-  guard, merge-by-name and a dry-run. Names and current status are in the
-  private research notes; **re-verify versions before documenting a specific
-  tool in user docs**.
+  guard, merge-by-name and a dry-run (for example ZaB0oo/LazerCollectionImporter,
+  seen 2026-11-28). They are an optional alternative; **re-verify a tool's
+  version before documenting it in user docs**.
+
+### File formats
+
+Both writers follow a published layout and are round-tripped by the tests; the
+byte layouts are in `collection_export.py` and [collection_export.md](collection_export.md).
+
+- **`collection.db`**: ppy/osu wiki "Legacy database file structure" and
+  lazer's `LegacyCollectionImporter.readCollections` agree: int version, int
+  count, then name String, int map count, md5 Strings.
+- **`.osdb`**: layout taken from the reference reader and writer,
+  `OsdbCollectionHandler.cs` in Piotrekol/CollectionManager (format `o!dm8`:
+  version string, then a gzip stream of version, OADate, editor, collections,
+  `By Piotrekol` footer). We did not byte-compare against a file saved by
+  Collection Manager itself, so `.osdb` is **verified against source, not
+  against a real file**; `collection.db` is the route the game itself reads.
 
 ### Our output and the versioning scheme
 
@@ -243,13 +274,15 @@ The wizard merges by collection name and never removes, and it reads a
 carries the version. Every export is a new, immutable folder:
 
 ```
-out/collections/export/
+out/collections/exports/
   v0007_2026-11-28/          # monotonic counter + date; never reused or edited
     collection.db            # stable binary: version int, count, name + md5 list
+    Songs/                   # empty; the wizard rejects a folder without it
     collections.osdb         # same content, osdb format
     manifest.json            # per collection: name, filter hash, member count,
                              #   added/dropped vs the previous version
-    members/<name>.txt       # one md5 per line, for humans and for training
+    members/<id>.txt         # one md5 per line, named by the filter id (names
+                             #   may hold characters a path cannot)
   LATEST                     # text file: the newest folder name
 ```
 
@@ -264,15 +297,16 @@ out/collections/export/
 - A folder is only written when something changed since `LATEST` (member
   diff non-empty) or on explicit request. Old folders are never deleted by
   us; pruning is the owner's.
-- Both `collection.db` and `.osdb` are written from the start; the `.osdb`
-  writer needs a format check against a real file before it is trusted, and
-  the `collection.db` is the one the wizard route uses.
+- Both `collection.db` and `.osdb` are written from the start; the `.osdb` is
+  verified against the reference source, not a real file (see above), and the
+  `collection.db` is the one the wizard route uses.
+- Built: `collections export <id>... | --all` ([collection_export.md](collection_export.md)).
 
 ### Import steps (shown by the UI after export)
 
 1. Close the game.
 2. First-time-setup wizard: "import content from previous version", pointed at
-   the newest version folder (the UI shows its path). An external importer
+   the newest version folder (the UI shows its path); tick Collections only. An external importer
    that reads `collection.db` or `.osdb` is an optional alternative, with its
    own backup and dry-run; re-verify its version before documenting one.
 3. Start the game; the collections appear. Merge is by name, so importing a
@@ -372,7 +406,7 @@ days, "L" = ~3-5 days.
 | 0 | `aimslop` tag PR (in flight, item 45) | learned tag + `out/collections/*.json` + `map_tags`-style storage | - | - |
 | 1 | Tag registry + rule tags | `tags.py`, `map_tags` table, `tags refresh`, 6-8 rule tags, `/tags` read-only | M | 0 (storage shape) |
 | 2 | Filter language + `collections eval` CLI | JSON filter -> SQL, deterministic, tests with the library fixtures | M | 1 |
-| 3 | Export | versioned folders, `collection.db` + `.osdb` writers, manifest diff, `collections export` | M | 2 |
+| 3 | Export (**done**) | versioned folders, `collection.db` + `.osdb` writers, manifest diff, `collections export` | M | 2 |
 | 4 | Web: `/collections` list + builder + live preview + save/export | the page | L | 2, 3 |
 | 5 | Learned tags generalised | `tags train <tag>` for any collection, model file, PU report, `weak` marking | M | 1, 0 |
 | 6 | Review loop (yes/skip only) | review panel, `*.review.json`, retrain-with-diff | M | 5 |
@@ -395,6 +429,11 @@ it starts.
   maps in the game. Show the dropped list; maybe version-stamp frozen names.
 - **Third-party importers** change with lazer releases; the wizard route is the
   fallback the game itself maintains.
+- **The wizard's folder check can change.** It accepts our folder today only
+  because of the empty `Songs/`; `IsUsableForStableImport` is lazer's to change,
+  and the export tests cannot see that. Re-read it on a lazer major release.
+- **`.osdb` has no real-file check** (see section 3): trust `collection.db`
+  first.
 - **Reading the owner's collections** only through an export or a read-only
   copy run by the owner, never the live file.
 - **Tags are taste**: "your tag", not a property of the map.
@@ -413,5 +452,9 @@ it starts.
 7. **Review `no`:** not in v1; a permanent-negative `no` is a later stage.
 8. **Formats:** both `collection.db` and `.osdb` are written from v1.
 
-Still unverified before stage 3: the `.osdb` layout against a real file, and
-the wizard's behaviour with a folder holding only `collection.db`.
+Resolved at stage 3 (2026-11-28), see section 3: the `.osdb` layout is
+confirmed against Collection Manager's reader/writer source (not a real file),
+and the wizard does **not** accept a folder holding only `collection.db`: it
+needs a `Songs` or `Skins` directory or an `osu!.*.cfg`, so exports carry an
+empty `Songs/`. Still unverified: a real wizard run over such a folder (only the
+owner can do that, on a copy of their data).
