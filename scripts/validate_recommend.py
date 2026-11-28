@@ -108,7 +108,15 @@ def load(conn, dims, player):
 def evaluate_profile(plays, cut, boot):
     k = int(len(plays) * cut)
     train, test = plays[:k], plays[k:]
-    profile = R.skill_profile(train, {}, "all")
+    profile = R.skill_profile(train, {}, "all", all_plays=train)
+    levels = R.comfort_levels(train)
+    ceil_hits = [p["sr"] for p in test if p["sr"] is not None]
+    if ceil_hits and levels["comfort_sr"] is not None:
+        # difficulty target: comfort from the training half should sit well below
+        # what the held-out half reaches, never at its top
+        over = sum(1 for x in ceil_hits if x > levels["ceiling_sr"]) / len(ceil_hits)
+        print(f"comfort {levels['comfort_sr']}  ceiling {levels['ceiling_sr']}  "
+              f"held-out runs above that ceiling: {100 * over:.1f}%")
     bands = R.miss_band_medians(train)
     rankings = {key: sorted(v for v in (p["values"].get(key) for p in train)
                             if v is not None) for key, _l, _f in R.DIMENSIONS}
