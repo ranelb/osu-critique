@@ -176,12 +176,14 @@ def attempt_table(conn, player):
                 out.append({
                     "md5": r["beatmap_md5"], "acc": float(r["accuracy"]),
                     "latest": latest["accuracy"], "failed": latest["failed"],
-                    "median": st.median(accs),
+                    "median": st.median(accs), "prev": list(prev), "n_prev": len(prev),
                     "days": (parse(r["played_at"]) - parse(latest["played_at"])).total_seconds() / 86400,
                     "i": len(out)})
         hist[r["beatmap_md5"]].append({"accuracy": float(r["accuracy"]), "failed": bool(r["failed"]),
                                        "played_at": r["played_at"]})
         seen.append((band, float(r["accuracy"])))
+    for x in out:                              # what the player did on that map afterwards
+        x["later"] = [a["accuracy"] for a in hist[x["md5"]][x["n_prev"] + 1:]]
     return out
 
 
@@ -194,6 +196,29 @@ def group_stat(rows, boot):
         return "n=0"
     ci = boot_ci(by, lambda it: st.fmean(it) if it else None, boot)
     return f"n={len(gains):>5} maps={len(by):>4} gain {st.fmean(gains):+.2f}pp{fmt_ci(ci, 2)}"
+
+
+def replay_stat(rows, boot):
+    """Gain plus the owner's definition of a good pick: replayed, and cleared later."""
+    if not rows:
+        return "n=0"
+    replayed = sum(1 for x in rows if len(x["later"]) >= 2)
+    cleared = sum(1 for x in rows if x["later"] and max(x["later"]) >= x["median"])
+    return (f"{group_stat(rows, boot)}  replayed(>=2 later) {100 * replayed / len(rows):4.0f}%"
+            f"  later best >= median {100 * cleared / len(rows):4.0f}%")
+
+
+def improver_rules(rows, boot):
+    """The old rule against the redefined one (``recommend._classify``)."""
+    print("\n-- improver: old rule vs replayable-and-clearable (recommend._classify) --")
+    print("   (later attempts are right-censored: the newest runs have none yet)")
+    old = [x for x in rows if x["failed"] or x["latest"] < x["median"]]
+    new = [x for x in rows if R._classify(
+        x["prev"], x["median"])[0] == "improver"]
+    dropped = [x for x in old if x not in new]
+    print(f"  old rule         {replay_stat(old, boot)}")
+    print(f"  redefined        {replay_stat(new, boot)}")
+    print(f"  dropped by it    {replay_stat(dropped, boot)}")
 
 
 def buckets(conn, player, boot):
@@ -217,6 +242,7 @@ def buckets(conn, player, boot):
         gaps = [x["median"] - x["latest"] for x in part]
         gains = [x["acc"] - x["latest"] for x in part]
         print(f"  Spearman(gap below median, gain) = {fmt(spearman(gaps, gains))}  (n={len(part)})")
+        improver_rules(part, boot)
         print("maintain rule (latest at/above median; days since the latest attempt):")
         ok = [x for x in part if not x["failed"] and x["latest"] >= x["median"]]
         for lo, hi in ((0, 7), (7, 30), (30, 90), (90, 100000)):

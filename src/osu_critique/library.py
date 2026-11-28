@@ -304,6 +304,7 @@ ROW_COLUMNS = (
     "bigjump_share", "anti_flow_share", "flow_share", "kiai_share",
     "strain_aim_max", "strain_speed_max",
     "sustained_share", "sustained_max", "sustained_nps",
+    "rank_status",     # None from a scan; the offline/API fills come after
 )
 
 
@@ -392,6 +393,9 @@ def scan(outdir=None, extra_sources=None, rebuild: bool = False,
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (str(FEATURE_VERSION),))
         conn.commit()
+        # INSERT OR REPLACE above wipes the status column of every re-extracted
+        # row, so the offline fill (cheap, local) runs on every scan
+        stats["status_offline"] = enrich_status_offline(conn).get("known", 0)
         stats["maps"] = conn.execute(
             "SELECT COUNT(*) FROM library_beatmaps").fetchone()[0]
         stats["seconds"] = round(time.time() - started, 1)
@@ -423,6 +427,68 @@ def _upsert(conn, row: dict) -> None:
 
 
 # --------------------------------------------------------- status enrichment --
+
+#: lazer's ``online.db`` ``osu_beatmaps.approved`` codes (osu! API ``ranked``
+#: field). The cache only ever holds ranked/approved/loved sets; a map that is
+#: absent is *unknown*, never "unranked".
+ONLINE_STATUS = {1: "ranked", 2: "approved", 3: "qualified", 4: "loved"}
+#: what the recommender will suggest: a leaderboard map the player can replay
+RECOMMENDABLE = ("ranked", "approved", "loved")
+
+
+def online_statuses(path=None) -> tuple[dict, dict]:
+    """``({md5: status}, {beatmap_id: status})`` from lazer's ``online.db``.
+
+    Read-only, offline, and empty when the file is missing or unreadable. Only
+    statuses in :data:`ONLINE_STATUS` come back; everything else is unknown.
+    """
+    import sqlite3
+
+    from . import config
+    try:
+        db = Path(path) if path else config.online_db()
+        if not db.exists():
+            return {}, {}
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    except (OSError, sqlite3.Error):
+        return {}, {}
+    by_md5, by_id = {}, {}
+    try:
+        for bid, md5, code in conn.execute(
+                "SELECT beatmap_id, checksum, approved FROM osu_beatmaps "
+                "WHERE approved IN (1, 2, 3, 4)"):
+            status = ONLINE_STATUS[code]
+            by_id[int(bid)] = status
+            if md5:
+                by_md5[str(md5).lower()] = status
+    except sqlite3.Error:
+        return {}, {}
+    finally:
+        conn.close()
+    return by_md5, by_id
+
+
+def enrich_status_offline(conn, path=None) -> dict:
+    """Fill ``rank_status`` from lazer's ``online.db`` (no network, no keys).
+
+    Matches by the map's md5, then by its ``BeatmapID``. Rows that match nothing
+    keep whatever status they had (the API fill from ``--status`` may know more).
+    """
+    by_md5, by_id = online_statuses(path)
+    if not by_md5 and not by_id:
+        return {"known": 0, "rows": 0}
+    rows = conn.execute(
+        "SELECT beatmap_md5, beatmap_id FROM library_beatmaps").fetchall()
+    known = 0
+    for r in rows:
+        status = by_md5.get(r["beatmap_md5"]) or by_id.get(r["beatmap_id"])
+        if status:
+            conn.execute(
+                "UPDATE library_beatmaps SET rank_status = ?, status_checked = ? "
+                "WHERE beatmap_md5 = ?", (status, _now(), r["beatmap_md5"]))
+            known += 1
+    conn.commit()
+    return {"known": known, "rows": len(rows)}
 
 def enrich_status(conn, outdir, log=None) -> dict:
     """Fill ``rank_status`` from the osu! API for maps that carry a BeatmapID.
@@ -458,8 +524,9 @@ def enrich_status(conn, outdir, log=None) -> dict:
         rec = cache.get(r["beatmap_id"])
         status = (rec or {}).get("status")
         conn.execute(
-            "UPDATE library_beatmaps SET rank_status = ?, status_checked = ? "
-            "WHERE beatmap_md5 = ?", (status, _now(), r["beatmap_md5"]))
+            "UPDATE library_beatmaps SET rank_status = COALESCE(?, rank_status), "
+            "status_checked = ? WHERE beatmap_md5 = ?",
+            (status, _now(), r["beatmap_md5"]))
         if status:
             known += 1
     conn.commit()

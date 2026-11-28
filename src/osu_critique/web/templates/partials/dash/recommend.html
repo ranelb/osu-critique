@@ -3,20 +3,23 @@
 {% set r = data.recommend %}
 {% set bucket_term = {'new': 'new-bucket', 'improver': 'improver'} %}
 <section class="panel" id="w-recommend">
-  <h2>Maps that train the thing you are worst at
+  <h2>{% if r.basis == 'weakness' %}Maps that train the thing you are worst at{% else %}Maps to play next{% endif %}
     {{ learn('candidate-gates') }}
     <span class="count">{{ r.recommendations | length }} picks</span></h2>
     <p class="fineprint libr">library: {% if library.scanned %}{{ library.maps }} maps,{% if library.age_days is not none %} scanned {{ library.age_days | num(1) }}d ago{% endif %}{% else %}<span class="warn">not scanned</span> — recommendations need <code>osu-critique library scan</code>{% endif %}</p>
   {% if r.error %}
     <p class="muted">{{ r.error }}</p>
+  {% elif r.stale_library %}
+    <p class="warn">{{ r.notice }}</p>
   {% elif not r.recommendations %}
     <p class="muted">No candidates inside your star band. Widen the stretch in
       <a href="/settings">settings</a>, or scan more maps.</p>
   {% else %}
     <p class="fineprint">
       {% if r.basis == 'difficulty-only' %}
-      No material weakness cleared the gate, so these are difficulty-appropriate
-      maps — the page is not going to invent a weakness to look clever.
+      No material weakness cleared the gate, so these are maps near your level,
+      not maps that train something — the page is not going to invent a
+      weakness to look clever.
       {% else %}
       Chosen against your weaknesses below, each inside
       {{ gloss('comfort-sr') }} {{ r.comfort_sr | num(2) }}★ ± 1
@@ -89,7 +92,10 @@
       {{ r.counts.improver }} {{ gloss('improver') }},
       {{ r.counts.gated }} outside the {{ gloss('candidate-gates', 'gates') }}
       {%- if r.counts.blocked %}, {{ r.counts.blocked }} {{ gloss('blacklist', 'blacklisted') }}{% endif %}
-      {%- if r.counts.relax_only %}, {{ r.counts.relax_only }} played only in relax{% endif %}.
+      {%- if r.counts.relax_only %}, {{ r.counts.relax_only }} played only in relax{% endif %}
+      {%- if r.counts.no_status %}, {{ r.counts.no_status }} without a ranked/loved status{% endif %}
+      {%- if r.counts.pack %}, {{ r.counts.pack }} packs{% endif %}
+      {%- if r.counts.played_set %}, {{ r.counts.played_set }} from sets you already play{% endif %}.
     </p>
   {% endif %}
 </section>

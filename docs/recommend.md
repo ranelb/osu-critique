@@ -1,7 +1,7 @@
 # Recommendations
 
 ```sh
-osu-critique recommend [--limit 6] [--player NAME] [--stretch 0.5]
+osu-critique recommend [--limit 6] [--player NAME] [--stretch 0.25]
                        [--bucket new|improver ...] [--skills] [--json]
 osu-critique blacklist add --map <md5> | --set <BeatmapSetID>
 osu-critique blacklist rm  --map <md5> | --set <BeatmapSetID>
@@ -46,9 +46,12 @@ map-side features. Using the same axis on both sides means there is no
   excess ratio ≥1.5 (with a 0.05 pp floor so a near-baseline good half cannot
   make a small difference look infinite). Top 3, strongest first, with `n`
   quoted. Nothing is claimed from n < 10.
-- **Correlated dimensions collapse.** If two dimensions correlate at |r| ≥ 0.9
+- **Lopsided splits are skipped.** A median split whose smaller side holds
+  under 40 % of the runs (`MIN_SPLIT_SHARE`) is a threshold artefact, not a
+  comparison; it is not scored and is listed in `profile.degenerate_splits`.
+- **Correlated dimensions collapse.** If two dimensions correlate at |r| ≥ 0.65
   over your runs (e.g. "few streams" and "few sliders" are both "spaced
-  circles"), only the stronger is reported.
+  circles"), only the stronger is reported; the other keeps `redundant_with`.
 - **Window:** the last 90 days, or the whole corpus when that is under 60 runs.
   The window used is in the output.
 - **Relax/Autopilot is not evidence.** The game taps in RX/AP, so a miss there
@@ -57,8 +60,14 @@ map-side features. Using the same axis on both sides means there is no
   `relax_only` and left alone.
 
 With no weakness that clears the gate, `basis` is `difficulty-only` and the
-cards say so: they are difficulty-appropriate maps, and the page does not
-pretend otherwise.
+cards say so: they are maps near your level, not maps that train something, and
+the result carries a `notice` saying it.
+
+**Stale library.** If more than 10 % of the library rows were extracted at an
+older `FEATURE_VERSION` (or lack rosu-pp attributes), the weaknesses cannot be
+matched to maps. `basis` becomes `stale-library`, `picks` is empty and `notice`
+says to run `osu-critique library scan --rebuild`. Titles are withheld rather
+than shown with confidence the data does not have.
 
 ## Buckets
 
@@ -67,7 +76,15 @@ A map is in exactly one bucket, or in none.
 | bucket | evidence |
 |---|---|
 | `new` | you have never played it |
-| `improver` | ≥2 attempts, and the latest is below the median of your runs in the same 0.25-star band, or failed. The card carries the proof: **best here, that band median, the last attempt** |
+| `improver` | ≥2 attempts, the latest is below the median of your runs in the same 0.25-star band (or failed), **and the map is one you can plausibly clear** (below). The card carries the proof: **best here, that band median, the last attempt** |
+
+A good improver pick is a map you will replay and clear, not a one-off test of a
+weakness. So `_classify` keeps a map when your best here already reached the band
+median (the latest is a dip), and otherwise drops it when
+
+- the best is more than 15 pp (`CLEARABLE_GAP_PP`) under the band median: out of range;
+- it has ≥6 attempts and the last 3 never beat the earlier best: a plateau;
+- it has more than 3 attempts and the latest is below the one before: sliding.
 
 Anything else is `played_other`: no recommendation. A band median needs ≥5 runs
 to exist; below that a map is ineligible rather than compared with noise.
@@ -102,10 +119,23 @@ runs, no peeking) against the rules above.
 
 ## Candidate gates
 
-Star mode only (`mode == 0`), drain 0:40–4:30, ≥120 objects, a star rating
-(no `sr` means "cannot rank this map", never zero), and within **±1.0★** of
-your comfort rating (the median SR of your window). One difficulty per
-beatmapset per list, blacklists applied.
+Star mode only (`mode == 0`), drain 1:00–4:30 (`MIN_LENGTH_MS`), ≥120 objects,
+a star rating (no `sr` means "cannot rank this map", never zero), and within
+**±1.0★** of your comfort rating (the median SR of your window). One difficulty
+per beatmapset per list, blacklists applied. Also dropped, each counted in
+`counts`:
+
+- `old_features`: extracted at another `FEATURE_VERSION`, or no rosu-pp aim value.
+- `pack`: artist "Various Artists", or a title matching pack / training /
+  aimslop / practice. Training packs are not maps to get better at.
+- `no_status`: not ranked, approved or loved. The status is `rank_status` in
+  the library, filled at the end of every `library scan` from lazer's `online.db`
+  (md5, then beatmap id; the file only lists ranked/approved/qualified/loved, so
+  absent means unknown) and by `library scan --status` from the API. A
+  candidate with no status is excluded, not assumed ranked. If that is the only
+  thing blocking every pick, `notice` says so.
+- `played_set`: a `new` candidate whose beatmapset you played in the last 90
+  days. A sibling difficulty is not new material.
 
 ## Scoring
 
@@ -119,7 +149,8 @@ score = (0.5 + similarity) × difficulty_fit × bucket_term
   matches nothing from scoring zero.
 - **difficulty_fit** — a Gaussian centred at `comfort + 0.6·stretch`, with
   `σ = 0.35 + 0.5·stretch`. `--stretch` is the only difficulty knob: 0 aims at
-  your comfort rating, 1 at a real step above it.
+  your comfort rating, 1 at a real step above it. The default is 0.25: a small
+  step, not a hard reach.
 - **bucket_term** — `new` 1.0; `improver` 1.0 to 2.0, the share of the headroom
   above the last attempt that the band median already covers (scale-free).
 
@@ -144,6 +175,15 @@ Every card states its own evidence, from the numbers it was scored with:
 
 The wording is a template in `recommend.py`. No model is involved, so the card
 cannot say something the numbers do not.
+
+## The shown log
+
+`recommend` (CLI) and the dashboard append to `out/recs_shown.jsonl` when the list
+of maps shown changes: `shown_at`, `player`, `basis`, `stretch`, the md5s and
+their buckets. It is a side effect only (best effort, never read by `build`, so
+`--json` stays byte-equal). `recommend.shown_follow_up` joins it to the runs
+afterwards: plays after, cleared after, best accuracy after. That is the only
+honest feedback on whether the picks were any good.
 
 ## Blacklist
 

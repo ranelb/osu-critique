@@ -35,6 +35,7 @@ def map_row(md5, *, sr=5.0, mode=0, length_ms=90_000, n_objects=300,
         "bigjump_share": 0.2, "anti_flow_share": 0.2, "flow_share": 0.2,
         "kiai_share": 0.0, "strain_aim_max": 10.0, "strain_speed_max": 10.0,
         "sustained_share": 0.3, "sustained_max": 20, "sustained_nps": 6.0,
+        "rank_status": "ranked",
         # the features the scorer reads: rosu-pp attributes and the class shares
         "rosu": {"stars": sr, "aim": 2.0, "speed": 2.0, "slider_factor": 0.95,
                  "speed_note_count": speed * n_objects,
@@ -370,3 +371,231 @@ def test_an_unscanned_library_is_reported_not_silently_empty(tmp_path):
     result = recommend.build(tmp_path, player="you")
     assert "library scan" in result["error"]
     assert result["recommendations"] == []
+
+
+# ------------------------------------------- recommender fixes (review 2026-11) --
+
+def _rosu(sr, speed_notes=60.0, slider_factor=0.95):
+    return {"stars": sr, "aim": 2.0, "speed": 2.0, "slider_factor": slider_factor,
+            "speed_note_count": speed_notes, "aim_difficult_strain_count": 40.0,
+            "speed_difficult_strain_count": 40.0}
+
+
+def _speed_corpus(tmp_path, slider_factors=None, classes=None, runs=10):
+    """Six maps, the three fast ones missing 8% against 2%."""
+    for i, nps in enumerate((12.0, 12.0, 12.0, 3.0, 3.0, 3.0)):
+        md5 = f"{i:032x}"
+        extra = {}
+        if slider_factors is not None:
+            extra["rosu"] = _rosu(5.0, speed_notes=300 * nps / 15,
+                                  slider_factor=slider_factors[i])
+        if classes is not None:
+            extra["classes"] = classes[i]
+        add_map(tmp_path, md5, sr=5.0, speed=nps / 15, set_id=500 + i, **extra)
+        for j in range(runs):
+            add_run(tmp_path, md5, accuracy=0.90, miss=24 if nps > 6 else 6,
+                    played_at=ago(10 + j), tag=f"{i}-{j}")
+
+
+def test_a_lopsided_split_is_rejected_not_reported(tmp_path):
+    """A median that lands on a pile of zeros makes "has any" the worse half."""
+    zero = {"any_shape": 0.0, "any_walk": 0.05, "any_curve": 0.0, "keys": {}}
+    some = {"any_shape": 0.0, "any_walk": 0.05, "any_curve": 0.4, "keys": {}}
+    # 4 of 6 maps have no curves: the median lands on the zeros and the "worse"
+    # half is a third of the runs
+    _speed_corpus(tmp_path, classes=[some, some, zero, zero, zero, zero])
+    skills = recommend.build(tmp_path, player="you")["skills"]
+    assert "curve" not in {w["key"] for w in skills["weaknesses"]}
+    assert "curve" not in {d["key"] for d in skills["dimensions"]}
+    assert [d["key"] for d in skills["degenerate_splits"]] == ["curve"]
+
+
+def test_correlated_weaknesses_collapse_into_one(tmp_path):
+    """Two measures of the same thing at |r| ~ 0.8 are one weakness, not two."""
+    factors = [1.0, 1.1, 1.05, 0.85, 0.95, 0.9]         # r = 0.88 with speed
+    _speed_corpus(tmp_path, slider_factors=factors)
+    skills = recommend.build(tmp_path, player="you")["skills"]
+    assert len(skills["weaknesses"]) == 1
+    kept = skills["weaknesses"][0]["key"]
+    dropped = {"speed_notes", "slider_factor"} - {kept}
+    entries = {d["key"]: d for d in skills["dimensions"]}
+    assert entries[dropped.pop()]["redundant_with"] == kept
+    assert recommend.WEAKNESS_CORRELATION < 0.9
+
+
+def test_a_short_cut_is_not_a_pick(tmp_path):
+    add_map(tmp_path, "a" * 32, sr=5.0, length_ms=50_000, title="cut")
+    add_map(tmp_path, "b" * 32, sr=5.0, length_ms=70_000, title="proper")
+    titles = [c["title"] for c in recommend.build(tmp_path, player="you")["recommendations"]]
+    assert titles == ["proper"]
+
+
+def test_packs_are_never_recommended(tmp_path):
+    add_map(tmp_path, "a" * 32, sr=5.0, set_id=1, title="Jump Pack 2")
+    add_map(tmp_path, "b" * 32, sr=5.0, set_id=2, title="Songs", artist="Various Artists")
+    add_map(tmp_path, "c" * 32, sr=5.0, set_id=3, title="Aimslop Vol.3")
+    add_map(tmp_path, "d" * 32, sr=5.0, set_id=4, title="Packed Lunch")  # not a pack
+    result = recommend.build(tmp_path, player="you")
+    assert [c["title"] for c in result["recommendations"]] == ["Packed Lunch"]
+    assert result["counts"]["pack"] == 3
+
+
+def test_unknown_status_is_excluded_and_counted(tmp_path, monkeypatch):
+    monkeypatch.setattr(library, "online_statuses", lambda path=None: ({}, {}))
+    add_map(tmp_path, "a" * 32, sr=5.0, set_id=1, title="graveyard", rank_status=None)
+    add_map(tmp_path, "b" * 32, sr=5.0, set_id=2, title="loved", rank_status="loved")
+    add_map(tmp_path, "c" * 32, sr=5.0, set_id=3, title="pending", rank_status="pending")
+    result = recommend.build(tmp_path, player="you")
+    assert [c["title"] for c in result["recommendations"]] == ["loved"]
+    assert result["recommendations"][0]["status"] == "loved"
+    assert result["counts"]["no_status"] == 2
+
+
+def test_status_falls_back_to_online_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(library, "online_statuses",
+                        lambda path=None: ({"a" * 32: "ranked"}, {}))
+    add_map(tmp_path, "a" * 32, sr=5.0, set_id=1, title="known", rank_status=None)
+    add_map(tmp_path, "b" * 32, sr=5.0, set_id=2, title="unknown", rank_status=None)
+    result = recommend.build(tmp_path, player="you")
+    assert [c["title"] for c in result["recommendations"]] == ["known"]
+
+
+def test_nothing_known_says_why(tmp_path, monkeypatch):
+    monkeypatch.setattr(library, "online_statuses", lambda path=None: ({}, {}))
+    add_map(tmp_path, "a" * 32, sr=5.0, rank_status=None)
+    result = recommend.build(tmp_path, player="you")
+    assert result["recommendations"] == []
+    assert "rank status" in result["notice"]
+
+
+def test_online_db_statuses_and_offline_fill(tmp_path):
+    import sqlite3
+    db = tmp_path / "online.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE osu_beatmaps (beatmap_id INT, beatmapset_id INT, "
+                 "checksum TEXT, approved INT)")
+    conn.executemany("INSERT INTO osu_beatmaps VALUES (?, ?, ?, ?)", [
+        (10, 1, "a" * 32, 1), (11, 1, "b" * 32, 4), (12, 2, "c" * 32, 0)])
+    conn.commit()
+    conn.close()
+    by_md5, by_id = library.online_statuses(db)
+    assert by_md5 == {"a" * 32: "ranked", "b" * 32: "loved"}
+    assert by_id[11] == "loved"
+    assert library.online_statuses(tmp_path / "missing.db") == ({}, {})
+
+    out = tmp_path / "out"
+    out.mkdir()
+    add_map(out, "a" * 32, rank_status=None)
+    add_map(out, "c" * 32, rank_status=None)
+    conn = index.connect(index.db_path(out))
+    try:
+        assert library.enrich_status_offline(conn, db)["known"] == 1
+        got = dict(conn.execute("SELECT beatmap_md5, rank_status FROM library_beatmaps"))
+    finally:
+        conn.close()
+    assert got == {"a" * 32: "ranked", "c" * 32: None}
+
+
+def test_new_maps_from_a_set_you_play_are_skipped(tmp_path):
+    add_map(tmp_path, "a" * 32, sr=5.0, set_id=7, title="played diff")
+    add_run(tmp_path, "a" * 32, accuracy=0.97, played_at=ago(3), tag="p0")
+    add_map(tmp_path, "b" * 32, sr=5.0, set_id=7, title="sibling")
+    add_map(tmp_path, "c" * 32, sr=5.0, set_id=8, title="elsewhere")
+    result = recommend.build(tmp_path, player="you")
+    assert [c["title"] for c in result["recommendations"]] == ["elsewhere"]
+    assert result["counts"]["played_set"] == 1
+
+
+def _improver_map(tmp_path, md5, accs, title):
+    add_map(tmp_path, md5, sr=5.0, set_id=int(md5[:3], 16), title=title)
+    for j, acc in enumerate(accs):
+        add_run(tmp_path, md5, accuracy=acc, played_at=ago(30 - j), tag=f"{title}{j}")
+
+
+def _improver_titles(tmp_path):
+    return {c["title"] for c in recommend.build(tmp_path, player="you", limit=20)
+            ["recommendations"] if c["bucket"] == "improver"}
+
+
+def _anchor_band(tmp_path, median=0.95):
+    """A map nobody recommends that fixes the 5.0★ band median at ``median``."""
+    add_map(tmp_path, "f" * 32, sr=5.0, set_id=999, title="anchor", length_ms=20_000)
+    for j in range(40):
+        add_run(tmp_path, "f" * 32, accuracy=median, played_at=ago(60 + j), tag=f"anc{j}")
+
+
+def test_improver_drops_plateaus_and_unclearable_maps(tmp_path):
+    _anchor_band(tmp_path)
+    # a dip after a good best: replay it
+    _improver_map(tmp_path, "111" + "0" * 29, [0.96, 0.95, 0.80], "dip")
+    # best below the band median but close, few attempts: fresh and clearable
+    _improver_map(tmp_path, "222" + "0" * 29, [0.92, 0.93, 0.90], "fresh")
+    # eight attempts, best set early, nothing since: a plateau
+    _improver_map(tmp_path, "333" + "0" * 29,
+                  [0.93, 0.90, 0.91, 0.90, 0.91, 0.90, 0.91, 0.90], "plateau")
+    # best 20 pp under the median: out of clear range
+    _improver_map(tmp_path, "444" + "0" * 29, [0.74, 0.75, 0.72], "too-hard")
+    # past three attempts and the last one a step down: sliding
+    _improver_map(tmp_path, "555" + "0" * 29, [0.90, 0.92, 0.93, 0.90], "sliding")
+    assert _improver_titles(tmp_path) == {"dip", "fresh"}
+
+
+def test_a_stale_library_withholds_titles_and_says_rescan(tmp_path):
+    conn = index.connect(index.db_path(tmp_path))
+    try:
+        for i in range(5):
+            feats = map_row(f"{i:032x}", sr=5.0, set_id=i, feature_version=2)
+            feats.pop("rosu"), feats.pop("classes")
+            library.upsert(conn, feats, mtime=1.0, size=1)
+        conn.commit()
+    finally:
+        conn.close()
+    result = recommend.build(tmp_path, player="you")
+    assert result["basis"] == "stale-library"
+    assert result["recommendations"] == []
+    assert result["stale_library"]["old"] == 5
+    assert "library scan --rebuild" in result["notice"]
+    assert "rescan" in result["notice"]
+    assert "note:" in "\n".join(recommend.render_lines(result))
+
+
+def test_difficulty_only_on_a_fresh_library_says_what_it_is(tmp_path):
+    add_map(tmp_path, "a" * 32, sr=5.0, set_id=1)
+    result = recommend.build(tmp_path, player="you")
+    assert result["basis"] == "difficulty-only"
+    assert result["recommendations"]
+    assert "not maps that train" in result["notice"]
+
+
+def test_default_stretch_is_a_quarter_star(tmp_path):
+    add_map(tmp_path, "a" * 32, sr=5.0, set_id=1)
+    assert recommend.build(tmp_path, player="you")["stretch"] == 0.25
+
+
+def test_shown_recommendations_are_logged_once_and_followed_up(tmp_path):
+    add_map(tmp_path, "a" * 32, sr=5.0, set_id=1, title="one")
+    first = recommend.build(tmp_path, player="you", log_shown=True)
+    recommend.build(tmp_path, player="you", log_shown=True)   # same list: no new line
+    lines = (tmp_path / recommend.LOG_NAME).read_text().splitlines()
+    assert len(lines) == 1
+    assert json.loads(lines[0])["maps"] == ["a" * 32]
+    # a log is a side effect, never part of the answer
+    assert first == recommend.build(tmp_path, player="you")
+    # a play after the recommendation shows up as a follow-up
+    add_run(tmp_path, "a" * 32, accuracy=0.93, played_at=ago(-1), tag="after")
+    conn = index.open_readonly(tmp_path)
+    try:
+        follow = recommend.shown_follow_up(conn, tmp_path, "you")
+    finally:
+        conn.close()
+    assert follow[0]["plays_after"] == 1 and follow[0]["cleared_after"] == 1
+
+
+def test_recommend_cli_defaults_the_outdir(tmp_path, monkeypatch, capsys):
+    """Without --outdir the command used to pass None into blacklist.load."""
+    from osu_critique import cli
+    add_map(tmp_path, "a" * 32, sr=5.0, set_id=1)
+    monkeypatch.setenv("OSU_OUTDIR", str(tmp_path))
+    assert cli.main(["recommend", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["recommendations"]
+    assert (tmp_path / recommend.LOG_NAME).exists()

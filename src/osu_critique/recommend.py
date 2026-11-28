@@ -26,11 +26,14 @@ Buckets, mutually exclusive:
 ``new``
     never played by this player.
 ``improver``
-    played, at least two attempts, and the latest attempt is below the median of
-    your runs in the same 0.25-star band (or failed). No gap cut-off: on held-out
-    runs the next attempt's gain rises monotonically with the gap, and no
-    particular gap stands out (docs/recommend.md). The card carries the proof:
-    your best here, that band median, the last attempt.
+    played, at least two attempts, the latest attempt below the median of your
+    runs in the same 0.25-star band (or failed), and a map you can clear. If your
+    best here already reaches that median the latest is a dip and the map
+    qualifies. If it does not, the best must be within :data:`CLEARABLE_GAP_PP` of
+    the median, not stalled (no new best in the last three of six or more
+    attempts) and not sliding (past three attempts the latest is no worse than the
+    one before). A pick is a map to replay and clear, not an exposure test.
+    The card carries the proof: your best here, that band median, the last attempt.
 
 There is no ``maintain`` bucket: "good here, not played for a while" was meant to
 catch decay, and held-out runs show none (see docs/recommend.md).
@@ -43,15 +46,31 @@ from __future__ import annotations
 import bisect
 import json
 import math
+import re
 import statistics as st
 from datetime import datetime, timedelta
 
-from . import blacklist, index
+from . import blacklist, index, library
 
 #: candidate gates (see docs/recommend.md)
-MIN_LENGTH_MS = 40_000
+MIN_LENGTH_MS = 60_000
 MAX_LENGTH_MS = 270_000
 MIN_OBJECTS = 120
+#: a map must be ranked/approved/loved (a replayable leaderboard map); packs
+#: and unknown-status maps are never offered
+#: improver: a map you can clear. ``PLATEAU_ATTEMPTS`` attempts without a new best
+#: in the last ``PLATEAU_RECENT`` is a plateau, not an opportunity; a best more
+#: than ``CLEARABLE_GAP_PP`` below the band median is out of clear range
+PLATEAU_ATTEMPTS = 6
+PLATEAU_RECENT = 3
+CLEARABLE_GAP_PP = 15.0
+#: more attempts than this and the last one must not be a step down
+FRESH_ATTEMPTS = 3
+#: a pack by name: "Various Artists" anything, or these words in the title
+PACK_RE = re.compile(r"\b(pack|training|aimslop|practice)\b", re.IGNORECASE)
+#: a library is stale when more than this share of its rows predates
+#: ``library.FEATURE_VERSION`` (or lacks the rosu-pp block): recs would be random
+STALE_SHARE = 0.10
 #: hard difficulty band around the comfort rating, in stars
 BAND = 1.0
 #: the profile reads this much history, or everything if that is too thin
@@ -68,8 +87,12 @@ STRETCH_PEAK = 0.6
 WEAKNESS_RATIO = 1.5
 WEAKNESS_GAP_PP = 0.5
 #: two dimensions this correlated describe the same skill; only the stronger is
-#: reported (e.g. "few streams" and "few sliders" are both "spaced circles")
-WEAKNESS_CORRELATION = 0.9
+#: reported. 0.9 let wide snaps, polygon walks and curves through as three
+#: weaknesses that all meant "hard geometry on big spacing"
+WEAKNESS_CORRELATION = 0.65
+#: a median split whose smaller side holds less than this share of the runs is a
+#: pile of ties at the median ("has any curve at all"), not a worse half
+MIN_SPLIT_SHARE = 0.4
 #: floor for the excess ratio, in pp: a near-baseline good half must not make
 #: every small difference look infinite
 EXCESS_FLOOR_PP = 0.05
@@ -289,7 +312,7 @@ def skill_profile(plays: list, stats: dict, window: str,
     it used instead of a verdict without a denominator.
     """
     bands = miss_band_medians(plays)
-    candidates, entries, by_key = [], [], {}
+    candidates, entries, by_key, degenerate = [], [], {}, []
     for key, label, _fn in DIMENSIONS:
         pairs = [(p["values"][key], p, p["miss_rate"]
                   - bands[_band_of(p["sr"], MISS_BAND)]) for p in plays
@@ -304,6 +327,10 @@ def skill_profile(plays: list, stats: dict, window: str,
         low = [excess for v, _p, excess in pairs if v <= median]
         high = [excess for v, _p, excess in pairs if v > median]
         if len(low) < MIN_SIDE or len(high) < MIN_SIDE:
+            continue
+        if min(len(low), len(high)) < MIN_SPLIT_SHARE * len(pairs):
+            degenerate.append({"key": key, "label": label, "n_low": len(low),
+                               "n_high": len(high)})
             continue
         excess_low, excess_high = st.fmean(low), st.fmean(high)
         miss_low = _mean_miss([p for v, p, _e in pairs if v <= median])
@@ -363,6 +390,7 @@ def skill_profile(plays: list, stats: dict, window: str,
         "miss_basis": "miss rate minus your own median miss rate in the same "
                       f"{MISS_BAND}★ band",
         "dimensions": entries,
+        "degenerate_splits": degenerate,
         "weaknesses": weaknesses[:3],
         "strengths": [
             {"key": e["key"], "label": e["label"],
@@ -427,8 +455,8 @@ def _clock(ms) -> str:
 
 
 def build(outdir, player: str | None = None, limit: int = 6,
-          stretch: float = 0.5, buckets=None, use_blacklist: bool = True,
-          conn=None) -> dict:
+          stretch: float = 0.25, buckets=None, use_blacklist: bool = True,
+          conn=None, log_shown: bool = False) -> dict:
     """The whole recommendation, as one JSON-serialisable dict."""
     own = conn is None
     conn = conn or index.open_readonly(outdir)
@@ -436,7 +464,10 @@ def build(outdir, player: str | None = None, limit: int = 6,
         return {"player": player, "error": "no index yet — run `osu-critique index`",
                 "recommendations": []}
     try:
-        return _build(conn, outdir, player, limit, stretch, buckets, use_blacklist)
+        result = _build(conn, outdir, player, limit, stretch, buckets, use_blacklist)
+        if log_shown:
+            log_shown_recs(outdir, result)
+        return result
     finally:
         if own:
             conn.close()
@@ -452,6 +483,7 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
                 "`osu-critique library scan` (it is derived, and "
                 "`index --rebuild` drops it)", "recommendations": [],
                 "skills": {}}
+    stale = _stale_library(library_rows)
     values_by_md5 = {}
     for row in library_rows:
         values = _dimension_values(row)
@@ -469,11 +501,14 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
     # played only in Relax is *not* offered as "new" — it just cannot be
     # classified, and saying "never played" about it would be a lie.
     history: dict[str, list] = {}
-    played_any = set()
+    played_any, played_recent = set(), set()
+    cutoff = (_now() - timedelta(days=WINDOW_DAYS)).isoformat()
     for row in conn.execute(
             "SELECT beatmap_md5, accuracy, failed, played_at, is_relax FROM runs "
             "WHERE player = ? ORDER BY played_at", (player,)):
         played_any.add(row["beatmap_md5"])
+        if (row["played_at"] or "") >= cutoff:
+            played_recent.add(row["beatmap_md5"])
         if row["is_relax"] or row["accuracy"] is None:
             continue
         history.setdefault(row["beatmap_md5"], []).append({
@@ -481,6 +516,12 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
             "accuracy": float(row["accuracy"]),
             "failed": bool(row["failed"]),
         })
+
+    set_of = {r["beatmap_md5"]: r["set_id"] for r in library_rows}
+    played_sets = {set_of.get(m) for m in (played_recent or ()) if set_of.get(m)}
+    status_md5, status_id = {}, {}
+    if any(not r.get("rank_status") for r in library_rows):
+        status_md5, status_id = library.online_statuses()
 
     blocked = blacklist.load(outdir) if use_blacklist else {"maps": [], "sets": []}
     wanted = set(buckets or ("new", "improver"))
@@ -496,7 +537,8 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
 
     scored = []
     counts = {"new": 0, "improver": 0, "blocked": 0,
-              "gated": 0, "played_other": 0, "relax_only": 0}
+              "gated": 0, "played_other": 0, "relax_only": 0,
+              "pack": 0, "no_status": 0, "played_set": 0, "old_features": 0}
     for row in library_rows:
         md5 = row["beatmap_md5"]
         sr = _num(row["sr"])
@@ -513,6 +555,21 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
             counts["gated"] += 1
             continue
 
+        if _num(row.get("feature_version")) != library.FEATURE_VERSION \
+                or row.get("rosu_aim") is None:
+            # scanned before the current features: it would score as 0.5 flat
+            counts["old_features"] += 1
+            continue
+        if _is_pack(row):
+            counts["pack"] += 1
+            continue
+        status = (row.get("rank_status") or status_md5.get(md5)
+                  or status_id.get(row["beatmap_id"]))
+        if status not in library.RECOMMENDABLE:
+            # unknown is not "probably fine": only ranked/approved/loved maps
+            counts["no_status"] += 1
+            continue
+
         attempts = history.get(md5)
         if not attempts and md5 in played_any:
             counts["relax_only"] += 1
@@ -524,6 +581,10 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
             counts["played_other"] += 1
             continue
         if bucket not in wanted:
+            continue
+        if bucket == "new" and set_id is not None and set_id in played_sets:
+            # another difficulty of a set you already play is the same material
+            counts["played_set"] += 1
             continue
         counts[bucket] += 1
 
@@ -545,6 +606,7 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
             "bpm": round(row["bpm"], 2) if row["bpm"] is not None else None,
             "length_ms": row["length_ms"],
             "bucket": bucket,
+            "status": status,
             "score": round(score, 6),
             "weakness": weakness,
             "why": _why(row, values, bucket, detail, weakness),
@@ -578,15 +640,122 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
             picked.append(cand)
             break
 
+    basis = "weakness" if profile["weaknesses"] else "difficulty-only"
+    notice = None
+    if stale:
+        # an old library cannot say anything about material: every score is the
+        # same 0.5, ordered by md5. Say so instead of printing confident titles.
+        basis, picked = "stale-library", []
+        notice = (f"the map library is on an old feature version "
+                  f"({stale['old']} of {stale['total']} maps): rescan with "
+                  f"`osu-critique library scan --rebuild`; recommendations are "
+                  f"withheld until then")
+    elif not picked and counts["no_status"] and not (
+            counts["new"] or counts["improver"]):
+        notice = (f"{counts['no_status']} candidates have no known rank status; "
+                  f"only ranked/approved/loved maps are offered. Point "
+                  f"`online_db` at lazer's online.db or run "
+                  f"`osu-critique library scan --status`")
+    elif basis == "difficulty-only":
+        notice = ("no weakness in your runs cleared the gate: these are maps "
+                  "near your level, not maps that train something")
     return {
         "player": player,
-        "basis": "weakness" if profile["weaknesses"] else "difficulty-only",
+        "basis": basis,
+        "notice": notice,
+        "stale_library": stale,
         "comfort_sr": comfort,
         "stretch": round(stretch, 3),
         "skills": profile,
         "recommendations": picked,
         "counts": counts,
     }
+
+
+def _stale_library(rows) -> dict | None:
+    """``{old, total}`` when too many rows predate the current features."""
+    total = len(rows)
+    old = sum(1 for r in rows
+              if _num(r.get("feature_version")) != library.FEATURE_VERSION
+              or r.get("rosu_aim") is None)
+    if total and old / total > STALE_SHARE:
+        return {"old": old, "total": total, "current": library.FEATURE_VERSION}
+    return None
+
+
+def _is_pack(row) -> bool:
+    """A training pack or compilation: not a map to learn and replay."""
+    artist = (row.get("artist") or "").strip().lower()
+    if artist == "various artists":
+        return True
+    return bool(PACK_RE.search(row.get("title") or ""))
+
+
+# ------------------------------------------------------------- shown log --
+
+LOG_NAME = "recs_shown.jsonl"
+
+
+def log_shown_recs(outdir, result: dict) -> None:
+    """Append what was shown to ``out/recs_shown.jsonl`` when it changed.
+
+    Ground truth for "was that a good pick": the index knows what was played
+    afterwards, so a later pass can join the two. Not part of the recommendation
+    (the JSON stays byte-equal); best-effort, a read-only out/ is not an error.
+    """
+    from pathlib import Path
+    picks = [c["beatmap_md5"] for c in result.get("recommendations") or []]
+    if not picks:
+        return
+    path = Path(outdir) / LOG_NAME
+    try:
+        last = None
+        if path.exists():
+            with path.open("rb") as fh:
+                lines = fh.read().splitlines()
+            if lines:
+                last = json.loads(lines[-1])
+        if last and last.get("maps") == picks and last.get("player") == result.get("player"):
+            return
+        entry = {"shown_at": _now().isoformat(timespec="seconds"),
+                 "player": result.get("player"), "basis": result.get("basis"),
+                 "stretch": result.get("stretch"), "maps": picks,
+                 "buckets": [c["bucket"] for c in result["recommendations"]]}
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, sort_keys=True) + "\n")
+    except (OSError, ValueError):
+        return
+
+
+def shown_follow_up(conn, outdir, player: str | None = None) -> list[dict]:
+    """Each logged recommendation with the plays of that map made after it was shown."""
+    from pathlib import Path
+    path = Path(outdir) / LOG_NAME
+    if not path.exists():
+        return []
+    first_shown: dict[str, dict] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if player and entry.get("player") != player:
+            continue
+        for md5, bucket in zip(entry.get("maps") or [], entry.get("buckets") or []):
+            first_shown.setdefault(md5, {"beatmap_md5": md5, "bucket": bucket,
+                                         "first_shown": entry["shown_at"]})
+    out = []
+    for md5, rec in sorted(first_shown.items()):
+        plays = conn.execute(
+            "SELECT accuracy, failed, played_at FROM runs WHERE beatmap_md5 = ? "
+            "AND played_at > ? " + ("AND player = ? " if player else "")
+            + "ORDER BY played_at", (md5, rec["first_shown"])
+            + ((player,) if player else ())).fetchall()
+        out.append({**rec, "plays_after": len(plays),
+                    "cleared_after": sum(1 for p in plays if not p["failed"]),
+                    "best_accuracy_after": max((p["accuracy"] for p in plays),
+                                               default=None)})
+    return out
 
 
 def _classify(attempts, band_median):
@@ -606,9 +775,22 @@ def _classify(attempts, band_median):
     }
     if band_median is None or len(attempts) < 2:
         return None, {}
-    if latest["failed"] or latest["accuracy"] < band_median:
+    if not (latest["failed"] or latest["accuracy"] < band_median):
+        return None, {}
+    n = len(attempts)
+    if best >= band_median:
+        # you have already hit this band's level here: the latest is a dip, and
+        # replaying the map is a fair bet
         return "improver", detail
-    return None, {}
+    # best still below the band median: only a map you can plausibly clear
+    if 100.0 * (band_median - best) > CLEARABLE_GAP_PP:
+        return None, {}                      # out of clear range
+    accs = [p["accuracy"] for p in attempts]
+    if n >= PLATEAU_ATTEMPTS and max(accs[-PLATEAU_RECENT:]) <= max(accs[:-PLATEAU_RECENT]):
+        return None, {}                      # plateau: stuck, not an opportunity
+    if n > FRESH_ATTEMPTS and latest["accuracy"] < attempts[-2]["accuracy"]:
+        return None, {}                      # sliding
+    return "improver", detail
 
 
 def _pp(value):
@@ -690,7 +872,9 @@ def render_lines(result: dict) -> list[str]:
                      f"(n={w['n_bad']}/{w['n_good']}, +{w['gap_pp']:.1f} pp excess){red}")
     for s in skills.get("strengths") or []:
         lines.append(f"  good  {s['label']:>16}: misses {s['miss_pct']:.1f}% (n={s['n']})")
-    if not result["recommendations"]:
+    if result.get("notice"):
+        lines.append(f"note: {result['notice']}")
+    if not result["recommendations"] and not result.get("stale_library"):
         lines.append("no candidates — is the library scanned? "
                      "(`osu-critique library scan`)")
     for i, c in enumerate(result["recommendations"], 1):
