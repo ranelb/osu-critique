@@ -201,6 +201,15 @@ def generate():
     acts = play_actions(times[:20], clean_errors(20), positions=circles[:20])
     (FIX / "synth_mismatch.osr").write_bytes(make_osr("TestPlayer", md5, (17, 2, 1, 0), 123456, 20, False, 0, acts))
 
+    # drift-only: the play is clean (17/2/1/0 against the map) but the recorded
+    # counts say 12/2/1/5, as when the game scored presses the frame stream
+    # cannot reproduce. Not a failed play, no version mismatch: the judge gate
+    # must refuse it on the count delta alone (trustworthy: false).
+    text, md5 = make_osu("synth_drift", circles)
+    (FIX / "synth_drift.osu").write_text(text)
+    acts = play_actions(times, clean_errors(20), positions=circles)
+    (FIX / "synth_drift.osr").write_bytes(make_osr("TestPlayer", md5, (12, 2, 1, 5), 123456, 20, False, 0, acts))
+
     # out-of-order trailing frame (out-of-order frame artifact): must not break detection
     text, md5 = make_osu("synth_oooframes", circles)
     (FIX / "synth_oooframes.osu").write_text(text)
