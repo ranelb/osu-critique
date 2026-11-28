@@ -61,6 +61,7 @@ def map_feats(md5, title, *, sr=5.0, mode=0, length_ms=90_000, set_id=None):
         "bigjump_share": 0.2, "anti_flow_share": 0.2, "flow_share": 0.2,
         "kiai_share": 0.0, "strain_aim_max": 10.0, "strain_speed_max": 10.0,
         "sustained_share": 0.3, "sustained_max": 20, "sustained_nps": 6.0,
+        "rank_status": "ranked",
         "rosu": {"stars": sr, "aim": 2.0, "speed": 2.0, "slider_factor": 0.95,
                  "speed_note_count": 90.0, "aim_difficult_strain_count": 40.0,
                  "speed_difficult_strain_count": 40.0},
@@ -420,6 +421,19 @@ def test_the_map_page_can_blacklist_the_difficulty_and_the_set(client):
     client.post("/blacklist/remove", data={"md5": MAP_PLAYED,
                                            "next": f"/map/{MAP_PLAYED}"})
     assert "never suggest this difficulty" in client.get(f"/map/{MAP_PLAYED}").text
+
+
+def test_a_stale_library_shows_a_rescan_notice_not_titles(client):
+    out = client.app.state.outdir
+    conn = index.connect(index.db_path(out))
+    try:
+        conn.execute("UPDATE library_beatmaps SET feature_version = 2")
+        conn.commit()
+    finally:
+        conn.close()
+    html = client.get("/").text
+    assert "library scan --rebuild" in html
+    assert "New Map" not in html
 
 
 # ------------------------------------------------------------ open in osu --

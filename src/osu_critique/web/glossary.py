@@ -189,11 +189,12 @@ TERMS = (
         "id": "candidate-gates",
         "group": "recommend",
         "term": "candidate gates",
-        "short": "std only, 0:40-4:30, >= 120 objects, within a star of comfort",
+        "short": "std only, 1:00-4:30, >= 120 objects, ranked or loved, no packs, within a star of comfort",
         "long": "What a map must clear before it can be suggested at all: osu! "
-                "standard charts only, a drain length between 40 seconds and 4:30, "
+                "standard charts only, a drain length between a minute and 4:30, "
                 "at least 120 objects, a star rating (a map without one cannot be "
-                "ranked), inside the comfort band, and not blacklisted. One "
+                "ranked), a ranked, approved or loved status, not a training pack, "
+                "inside the comfort band, and not blacklisted. One "
                 "difficulty per beatmapset per list, so a set cannot take every "
                 "slot.",
         "how": ["short maps and mania are excluded, not down-weighted",

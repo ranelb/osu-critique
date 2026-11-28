@@ -55,7 +55,7 @@ def defaults() -> dict:
     return {
         "schema_version": SETTINGS_VERSION,
         "player": "",                     # "" = the most-run player in the corpus
-        "stretch": 0.5,
+        "stretch": 0.25,
         "cards": 6,
         "buckets": list(BUCKETS),
         "widgets": [{"id": w["id"], "on": True, "window": w["window"]}
@@ -384,7 +384,8 @@ def build(conn, outdir, settings: dict) -> dict:
     if on & {"skills", "weakspots", "recommend"}:
         result = recommend.build(
             outdir, player=player, limit=settings["cards"],
-            stretch=settings["stretch"], buckets=settings["buckets"], conn=conn)
+            stretch=settings["stretch"], buckets=settings["buckets"], conn=conn,
+            log_shown=True)
         data["skills"] = result.get("skills") or {}
         data["recommend"] = result
     return {"player": player, "widgets": enabled(settings), "data": data,

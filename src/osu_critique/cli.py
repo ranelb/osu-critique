@@ -324,10 +324,12 @@ def cmd_recommend(args):
     """What to play next: the skill profile, then the maps that train it."""
     from . import recommend
 
-    result = recommend.build(args.outdir, player=args.player, limit=args.limit,
+    out = args.outdir or str(outdir())
+    result = recommend.build(out, player=args.player, limit=args.limit,
                              stretch=args.stretch,
                              buckets=(args.bucket or None),
-                             use_blacklist=not args.no_blacklist)
+                             use_blacklist=not args.no_blacklist,
+                             log_shown=True)
     if args.json:
         print(json.dumps(result, indent=2))
         return 0 if not result.get("error") else 2
@@ -1189,8 +1191,8 @@ def main(argv=None):
     p.add_argument("--limit", type=int, default=6, help="cards to print (default 6)")
     p.add_argument("--player", default=None,
                    help="player name (default: the most-run player in the corpus)")
-    p.add_argument("--stretch", type=float, default=0.5,
-                   help="how far above your comfort SR to aim, 0..1 (default 0.5)")
+    p.add_argument("--stretch", type=float, default=0.25,
+                   help="how far above your comfort SR to aim, 0..1 (default 0.25)")
     p.add_argument("--bucket", action="append", default=None,
                    choices=["new", "improver"],
                    help="only this bucket; repeatable (default: both)")
