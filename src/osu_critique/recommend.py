@@ -71,8 +71,23 @@ PACK_RE = re.compile(r"\b(pack|training|aimslop|practice)\b", re.IGNORECASE)
 #: a library is stale when more than this share of its rows predates
 #: ``library.FEATURE_VERSION`` (or lacks the rosu-pp block): recs would be random
 STALE_SHARE = 0.10
-#: hard difficulty band around the comfort rating, in stars
+#: hard difficulty band around the comfort rating, in stars: how far below it, and
+#: the small stretch above it (a pick is a map to replay and clear, so it never
+#: reaches the ceiling the player has shown)
 BAND = 1.0
+MAX_STRETCH_SR = 0.5
+#: comfort = the median star of maps you replayed at least this many times
+#: (a map you stuck with long enough to learn is one you can handle), over all
+#: history; fewer than ``MIN_REPLAYED_MAPS`` such maps and it falls back to every
+#: map you played. The ceiling is a high percentile of played maps, report-only.
+MIN_REPLAYS = 5
+MIN_REPLAYED_MAPS = 10
+#: which percentile of the replayed maps' stars is "comfortable" (0.5 = median)
+REPLAYED_PERCENTILE = 0.5
+#: comfort sits this far below that percentile: a pick is a replay-and-clear map,
+#: so the anchor leaves headroom under what you already handle (owner's pick, C)
+COMFORT_OFFSET_SR = 0.25
+CEILING_PERCENTILE = 0.9
 #: the profile reads this much history, or everything if that is too thin
 WINDOW_DAYS = 90
 MIN_WINDOW_RUNS = 60
@@ -302,8 +317,43 @@ def _correlation(a_pairs, b_pairs):
         return None
 
 
+def comfort_levels(plays: list) -> dict:
+    """``comfort_sr`` / ``ceiling_sr`` from *all* the player's history.
+
+    Comfort is the median star of maps replayed :data:`MIN_REPLAYS`+ times: maps
+    you stuck with are maps you can handle. The old anchor, the median of recent
+    runs, followed whatever you were currently pushing, so recommendations
+    ratcheted up to the ceiling. The ceiling (high percentile of played maps) is
+    only reported, to say how far below it a pick sits.
+    """
+    per_map: dict[str, list] = {}
+    for p in plays:
+        if p["sr"] is not None:
+            per_map.setdefault(p["beatmap_md5"], []).append(p["sr"])
+    if not per_map:
+        return {"comfort_sr": None, "ceiling_sr": None, "comfort_basis": None}
+    stars = {m: float(st.median(v)) for m, v in per_map.items()}
+    replayed = [stars[m] for m, v in per_map.items() if len(v) >= MIN_REPLAYS]
+    if len(replayed) >= MIN_REPLAYED_MAPS:
+        replayed.sort()
+        comfort = (replayed[int(REPLAYED_PERCENTILE * (len(replayed) - 1))]
+                   - COMFORT_OFFSET_SR)
+        basis = (f"{int(100 * REPLAYED_PERCENTILE)}th percentile star of "
+                 f"{len(replayed)} maps replayed {MIN_REPLAYS}+ times, "
+                 f"minus {COMFORT_OFFSET_SR}")
+    else:
+        comfort = _median(list(stars.values())) - COMFORT_OFFSET_SR
+        basis = (
+            f"median star of {len(stars)} played maps (too few replayed "
+            f"{MIN_REPLAYS}+ times), minus {COMFORT_OFFSET_SR}")
+    ordered = sorted(stars.values())
+    ceiling = ordered[int(CEILING_PERCENTILE * (len(ordered) - 1))]
+    return {"comfort_sr": round(comfort, 3), "ceiling_sr": round(ceiling, 3),
+            "comfort_basis": basis}
+
+
 def skill_profile(plays: list, stats: dict, window: str,
-                  window_days: int = WINDOW_DAYS) -> dict:
+                  window_days: int = WINDOW_DAYS, all_plays=None) -> dict:
     """Weaknesses and strengths over the map-material dimensions.
 
     For every dimension the plays are split at the dimension's median; each
@@ -386,7 +436,7 @@ def skill_profile(plays: list, stats: dict, window: str,
         "n_runs": len(plays),
         "excluded_relax": stats.get("relax", 0),
         "unmapped_runs": stats.get("no_map", 0),
-        "comfort_sr": round(_median(srs), 3) if srs else None,
+        **comfort_levels(all_plays if all_plays is not None else plays),
         "miss_basis": "miss rate minus your own median miss rate in the same "
                       f"{MISS_BAND}★ band",
         "dimensions": entries,
@@ -492,7 +542,7 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
 
     plays, stats = _play_evidence(conn, player, values_by_md5)
     windowed, window = _window(plays)
-    profile = skill_profile(windowed, stats, window)
+    profile = skill_profile(windowed, stats, window, all_plays=plays)
     bands = band_medians(plays)
     comfort = profile["comfort_sr"]
 
@@ -551,7 +601,8 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
                 or (row["n_objects"] or 0) < MIN_OBJECTS or sr is None):
             counts["gated"] += 1
             continue
-        if comfort is not None and abs(sr - comfort) > BAND:
+        if comfort is not None and not (
+                comfort - BAND <= sr <= comfort + MAX_STRETCH_SR):
             counts["gated"] += 1
             continue
 
@@ -603,6 +654,7 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
             "creator": row["creator"],
             "version": row["version"],
             "sr": round(sr, 3),
+            "sr_vs_comfort": (round(sr - comfort, 2) if comfort is not None else None),
             "bpm": round(row["bpm"], 2) if row["bpm"] is not None else None,
             "length_ms": row["length_ms"],
             "bucket": bucket,
@@ -610,7 +662,7 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist) -> dict
             "score": round(score, 6),
             "weakness": weakness,
             "evidence": _evidence(weakness, values),
-            "why": _why(row, values, bucket, detail, weakness),
+            "why": _why(row, values, bucket, detail, weakness, comfort),
             # the card builds its own evidence line from these, so a number can
             # carry a colour without parsing the sentence back apart
             "material": _material(row, values),
@@ -849,11 +901,13 @@ def _evidence(weakness, values) -> dict | None:
             "typical": fmt(weakness["split"]), "side": weakness["bad_side"]}
 
 
-def _why(row, values, bucket, detail, weakness) -> str:
+def _why(row, values, bucket, detail, weakness, comfort=None) -> str:
     """One deterministic sentence (the card shows it verbatim)."""
     parts = []
     if row["sr"] is not None:
-        parts.append(f"{float(row['sr']):.2f}\u2605")
+        offset = (f" ({float(row['sr']) - comfort:+.2f} vs comfort)"
+                  if comfort is not None else "")
+        parts.append(f"{float(row['sr']):.2f}\u2605{offset}")
     if row["bpm"]:
         parts.append(f"{float(row['bpm']):.0f} BPM")
     parts.append(_clock(row["length_ms"]))

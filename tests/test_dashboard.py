@@ -621,3 +621,8 @@ def test_recommend_picks_carry_structured_evidence():
     assert ev["key"] == "aim_weight"
     assert ev["side"] == "high"
     assert ev["map"] is not None and ev["typical"] is not None
+
+
+def test_play_next_cards_show_the_distance_from_comfort(client):
+    html = client.get("/").text
+    assert "★ vs comfort" in html

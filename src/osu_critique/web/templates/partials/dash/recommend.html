@@ -41,6 +41,7 @@
       <div class="rec-specs">
         {% if c.bpm %}<span>{{ c.bpm | num(0) }} BPM</span>{% endif %}
         <span>{{ c.length }}</span>
+        {% if c.sr_vs_comfort is not none %}<span title="star rating against your comfort SR">{{ '%+.1f' | format(c.sr_vs_comfort) }}★ vs comfort</span>{% endif %}
       </div>
       <div class="rec-act">
         {% if c.beatmap_id or c.set_id %}
@@ -77,10 +78,18 @@
     <p class="muted">{{ r.notice or 'No ranked maps inside your star band.' }}
       Widen the stretch in <a href="/settings">settings</a>, or scan more maps.</p>
   {% else %}
-    {% if r.basis == 'difficulty-only' %}
-    <p class="fineprint">No weakness in your runs cleared the gate, so these are
-      maps near your level, not maps that train something.</p>
-    {% endif %}
+    <p class="fineprint">
+      {% if r.basis == 'difficulty-only' %}
+      No material weakness cleared the gate, so these are maps near your level,
+      not maps that train something — the page is not going to invent a
+      weakness to look clever.
+      {% else %}
+      Chosen against your weaknesses below, each inside
+      {{ gloss('comfort-sr') }} {{ r.comfort_sr | num(2) }}★ (−1 to +0.5; the ceiling you have shown, {{ r.skills.ceiling_sr | num(2) }}★, is never a target)
+      ({{ gloss('stretch') }} {{ r.stretch }}). Scores are deterministic; the
+      line under each card is its evidence.
+      {% endif %}
+    </p>
     <div class="recs">
     {% for c in r.recommendations[:shown_cards] %}{{ card(c) }}{% endfor %}
     </div>
@@ -94,7 +103,7 @@
     <details class="more"><summary>how these were picked</summary>
       <p class="fineprint">
         Ranked, approved or loved maps only, no packs, inside
-        {{ gloss('comfort-sr') }} {{ r.comfort_sr | num(2) }}★ ± 1
+        {{ gloss('comfort-sr') }} {{ r.comfort_sr | num(2) }}★ (−1 to +0.5)
         ({{ gloss('stretch') }} {{ r.stretch }}). Pool: {{ r.counts.new }}
         {{ gloss('new-bucket', 'new') }}, {{ r.counts.improver }}
         {{ gloss('improver') }}, {{ r.counts.gated }} outside the

@@ -117,11 +117,28 @@ runs, no peeking) against the rules above.
   Individual dimensions can flip side between splits, which is why a weakness
   needs `MIN_SIDE` runs and the gates above.
 
+## Difficulty target
+
+Comfort is **not** the median of recent runs: that follows whatever you are
+currently pushing and ratchets picks up to your ceiling. It is anchored in maps
+you stuck with:
+
+- `comfort_sr` = the `REPLAYED_PERCENTILE` (median) star of maps replayed
+  `MIN_REPLAYS` (5) or more times, over all history, minus `COMFORT_OFFSET_SR`
+  (0.25). Fewer than `MIN_REPLAYED_MAPS` such maps: the median of all played
+  maps, minus the same offset. `skills.comfort_basis` says which.
+- `ceiling_sr` = the `CEILING_PERCENTILE` (0.9) star of played maps. Reported only,
+  to show how far below it a pick sits; it is never a target.
+- Hard gate `comfort − BAND` .. `comfort + MAX_STRETCH_SR`; the fit peak is
+  `comfort + 0.6·stretch`. Every card carries `sr_vs_comfort` (and says so in its
+  `why` line). A clear rate cannot anchor this: every logged run on a played map
+  counts as cleared, while the miss rate climbs steadily with stars.
+
 ## Candidate gates
 
 Star mode only (`mode == 0`), drain 1:00–4:30 (`MIN_LENGTH_MS`), ≥120 objects,
 a star rating (no `sr` means "cannot rank this map", never zero), and within
-**±1.0★** of your comfort rating (the median SR of your window). One difficulty
+**−1.0★ to +0.5★** of your comfort rating (`MAX_STRETCH_SR`; see *Difficulty target* below). One difficulty
 per beatmapset per list, blacklists applied. Also dropped, each counted in
 `counts`:
 
