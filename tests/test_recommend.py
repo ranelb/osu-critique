@@ -599,3 +599,42 @@ def test_recommend_cli_defaults_the_outdir(tmp_path, monkeypatch, capsys):
     assert cli.main(["recommend", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["recommendations"]
     assert (tmp_path / recommend.LOG_NAME).exists()
+
+
+# ------------------------------------------------------ difficulty target --
+
+def _ratchet_corpus(tmp_path):
+    """Ten maps replayed 5x at 5.0 long ago; ten one-off pushes at 6.5 lately."""
+    for i in range(10):
+        md5 = f"{i:x}" * 31 + "a"
+        add_map(tmp_path, md5, sr=5.0, set_id=900 + i)
+        for k in range(5):
+            add_run(tmp_path, md5, played_at=ago(200 + k), tag=f"base{i}_{k}")
+    for i in range(10):
+        md5 = f"{i:x}" * 31 + "b"
+        add_map(tmp_path, md5, sr=6.5, set_id=950 + i)
+        add_run(tmp_path, md5, played_at=ago(2), tag=f"push{i}")
+
+
+def test_comfort_is_replayed_maps_not_the_recent_window(tmp_path):
+    _ratchet_corpus(tmp_path)
+    for i in range(70):  # enough recent runs that the 90d window is not "too thin"
+        add_run(tmp_path, f"{i % 10:x}" * 31 + "b", played_at=ago(1), tag=f"more{i}")
+    result = recommend.build(tmp_path, player="you")
+    assert result["comfort_sr"] == pytest.approx(5.0 - recommend.COMFORT_OFFSET_SR)
+    assert result["skills"]["window"] == "90d"
+    assert result["skills"]["ceiling_sr"] >= 5.0
+    assert "replayed" in result["skills"]["comfort_basis"]
+
+
+def test_picks_stay_below_the_ceiling_with_a_small_stretch(tmp_path):
+    _ratchet_corpus(tmp_path)
+    add_map(tmp_path, "c" * 32, sr=5.0, set_id=1, title="near")
+    add_map(tmp_path, "d" * 32, sr=5.9, set_id=2, title="reach")
+    add_map(tmp_path, "e" * 32, sr=6.5, set_id=3, title="ceiling")
+    result = recommend.build(tmp_path, player="you", limit=10)
+    titles = {c["title"]: c for c in result["recommendations"]}
+    assert "near" in titles and "reach" not in titles and "ceiling" not in titles
+    assert titles["near"]["sr_vs_comfort"] == pytest.approx(0.25)
+    assert max(c["sr"] for c in result["recommendations"]) <= \
+        result["comfort_sr"] + recommend.MAX_STRETCH_SR

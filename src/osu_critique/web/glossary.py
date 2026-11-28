@@ -161,14 +161,14 @@ TERMS = (
         "id": "comfort-sr",
         "group": "recommend",
         "term": "comfort SR",
-        "short": "the median star rating of your recent plays",
+        "short": "the star rating you replay and clear comfortably",
         "long": "Your own level, measured rather than guessed: the median star "
-                "rating over the profile window (90 days, or the whole corpus if "
-                "that is thin). Every candidate has to sit within one star of it, "
-                "which is why the page never suggests a 4-star map to a 7-star "
-                "player or the reverse.",
-        "how": ["median of the played maps' star ratings in the window",
-                "candidates are gated to comfort +/- 1.0 star"],
+                "rating of the maps you replayed five or more times (all "
+                "history), minus a quarter star. Candidates sit from one star "
+                "below it to half a star above it, so a pick is a map to "
+                "replay and clear, never the ceiling you have already shown.",
+        "how": ["median star of maps replayed 5+ times, minus 0.25",
+                "candidates are gated to comfort -1.0 .. +0.5 star"],
         "doc": "../recommend.md",
     },
     {
