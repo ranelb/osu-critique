@@ -982,3 +982,13 @@ form.osu-form button.osu-open { font: inherit; cursor: pointer; }
   .rrow { grid-template-columns: 44px minmax(0, 1fr) 68px; }
   .rrow .m, .rrow .ur, .rrow .go { display: none; }
 }
+
+/* ------------------------------------------------------------- tags ----- */
+
+.tagbars { display: inline-flex; align-items: flex-end; gap: 2px; height: 1.4rem;
+  min-width: 6rem; }
+.tagbars i { display: block; width: 7px; min-height: 1px; background: var(--pink);
+  opacity: .75; border-radius: 1px; }
+.tagrow { display: block; height: .5rem; min-width: 6rem; }
+.tagrow i { display: block; height: 100%; background: var(--pink); opacity: .75;
+  border-radius: 2px; }

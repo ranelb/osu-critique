@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}{{ tag.id }} · tags · osu-critique{% endblock %}
+{% block body %}
+<section class="page-head">
+  <div>
+    <h1>{{ tag.id }} <span class="count">{{ tag.kind }} · v{{ tag.version }}</span></h1>
+    <p class="muted">{{ tag.rule }}.</p>
+  </div>
+  <a class="clear" href="/tags">← tags</a>
+</section>
+
+<section class="panel">
+  <dl class="kv">
+    <dt>scored</dt><dd>{{ tag.n_scored }} of {{ library_maps }} standard maps</dd>
+    {% if tag.type == 'bool' %}
+    <dt>flag at</dt><dd>percentile ≥ {{ '%.0f' % (tag.threshold * 100) }}% ({{ tag.n_flagged }} flagged)</dd>
+    <dt>higher means</dt><dd>{{ tag.higher_is }}</dd>
+    {% endif %}
+    <dt>refreshed</dt><dd>{{ refreshed_at or 'never' }}{% if stale %} (stale){% endif %}</dd>
+  </dl>
+  {% if tag.n_scored == 0 %}
+  <p class="fineprint">No rows.
+    {% if tag.id == 'aimslop' %}This tag needs a trained model (<code>docs/aimslop.md</code>).
+    {% else %}Run <code>osu-critique tags refresh</code> after a library scan.{% endif %}</p>
+  {% endif %}
+  {% if small_library %}<p class="fineprint">Only {{ library_maps }} standard maps: percentiles rank a handful of maps.</p>{% endif %}
+</section>
+
+<section class="panel">
+  <h2>distribution</h2>
+  <table class="data tight">
+    <tbody>
+    {% for b in dist.bins %}
+      <tr><td>{{ b.label }}</td><td class="num">{{ b.n }}</td>
+        <td><span class="tagrow"><i style="width: {{ (b.n * 100 // peak) if b.n else 0 }}%"></i></span></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+{% if top %}
+<section class="panel">
+  <h2>{{ 'strongest maps' if tag.type == 'bool' else 'maps' }} <span class="count">{{ top | length }}</span></h2>
+  <table class="data">
+    <thead><tr><th>map</th><th class="num">{{ 'percentile' if tag.type == 'bool' else 'label' }}</th><th>why</th></tr></thead>
+    <tbody>
+    {% for m in top %}
+      <tr>
+        <td><a href="/map/{{ m.beatmap_md5 }}">{{ m.artist or '?' }} - {{ m.title or '?' }}</a>
+          <span class="muted">[{{ m.version or '?' }}]{% if m.sr %} {{ m.sr | star }}{% endif %}</span></td>
+        <td class="num">{{ m.label if m.label else ('%.0f%%' % (m.value * 100)) }}</td>
+        <td class="muted">{{ m.why }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+{% endblock %}

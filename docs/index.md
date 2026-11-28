@@ -40,6 +40,7 @@ so later sweeps never pay it.
 | `critiques` | `run_id` | mirror of `out/critiques/<run_id>.json` — the legacy per-run critiques (authored, canonical there; re-mirrored on every sweep). |
 | `answers` | `hash` | metadata mirror of `out/answers/<hash>.json` — the summaries and answers the ask page stores. Bodies stay on disk and are read when opened. |
 | `library_beatmaps` | `beatmap_md5` | features of **every installed map**, played or not, derived from the `.osu` by `library scan` (see [library.md](library.md)). Not a projection of an artifact — the only table whose source is the files on disk. |
+| `map_tags` | `(beatmap_md5, tag_id)` | per-map tag values (percentile, flag, label, explanation) written by `tags refresh` from `library_beatmaps` (and the aimslop model). Derived and disposable; see [tags.md](tags.md). |
 
 Authored data is the one thing that is not derived. Deleting the database does
 not delete an annotation or a stored critique; they are re-read from their

@@ -22,6 +22,7 @@
     <a href="/" {% if p == '/' %}aria-current="page"{% endif %}>dashboard</a>
     <a href="/maps" {% if p.startswith('/maps') or p.startswith('/map/') %}aria-current="page"{% endif %}>maps</a>
     <a href="/feed" {% if p.startswith('/feed') %}aria-current="page"{% endif %}>feed</a>
+    <a href="/tags" {% if p.startswith('/tags') %}aria-current="page"{% endif %}>tags</a>
     <a href="/ask" {% if p.startswith('/ask') %}aria-current="page"{% endif %}>ask</a>
     <a href="/learn" {% if p.startswith('/learn') %}aria-current="page"{% endif %}>learn</a>
     <a href="/settings" {% if p.startswith('/settings') %}aria-current="page"{% endif %}>settings</a>

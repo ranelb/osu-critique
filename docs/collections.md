@@ -1,6 +1,6 @@
 # Collections: tags, smart collections, export (design)
 
-Status: **design only, nothing here is implemented.** It builds on the `aimslop`
+Status: **design; stages 1-2 (tag registry + rule tags + `/tags`, saved filters + `collections eval`) are implemented in an open PR, see [tags.md](tags.md) and [filters.md](filters.md); everything else is not.** It builds on the `aimslop`
 tag work (a tag percentile from a collection-trained model, with a local
 sidecar JSON under `out/collections/`) and does not redesign it.
 
