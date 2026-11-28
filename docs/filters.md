@@ -89,6 +89,5 @@ part of the result, not stderr.
 
 ## Not here
 
-Export to the game (`collection.db`/`.osdb`), the `/collections` builder page,
 `farm_score` and DT variants are later stages in
 [collections.md](collections.md) section 6.

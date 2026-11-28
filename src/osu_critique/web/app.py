@@ -29,10 +29,11 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .. import (__version__, annotations, answers, blacklist, coach, covers,
-                critiques, dashboard, digest, index, markdown, recommend, scope, tags)
+from .. import (__version__, annotations, answers, blacklist, coach,
+                collection_export, covers, critiques, dashboard, digest, filters,
+                index, markdown, recommend, scope, tags)
 from ..config import outdir as default_outdir
-from . import data, glossary, icons
+from . import builder, collections_page, data, glossary, icons
 
 ROOT = Path(__file__).parent
 STATIC = ROOT / "static"
@@ -369,6 +370,179 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
                       stale=page["stale"], library_maps=page["library_maps"],
                       refreshed_at=page["refreshed_at"],
                       small_library=page["small_library"])
+
+    # ------------------------------------------------------- collections --
+
+    def _saved_doc(cid: str | None):
+        """The sidecar as ``{"id","name","filter","sort"}``, 404 when absent."""
+        if cid is None:
+            return None
+        if not filters.ID_RE.match(cid) or cid in filters.RESERVED_IDS \
+                or not (filters.filters_dir(out) / f"{cid}.json").is_file():
+            raise HTTPException(status_code=404, detail="no such collection")
+        try:
+            return filters.load_collection(cid, out)
+        except filters.FilterError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from None
+
+    def _resolve(form, cid: str | None, saved: dict | None, from_form: bool):
+        """The builder's state, the filter it means and the sort, or an error."""
+        error = None
+        if from_form:
+            st = builder.parse_form(form)
+            if st["advanced"] and saved is None:
+                st["advanced"] = False
+        elif saved is not None:
+            st = builder.from_filter(saved["filter"], saved["name"], saved["id"],
+                                     saved["sort"]) \
+                or builder.advanced(saved["name"], saved["id"], saved["sort"])
+            if not saved_has_name(saved):
+                st["name"] = ""
+        else:
+            st = builder.blank()
+        if cid:
+            st["id"] = cid
+        flt = None
+        if st["advanced"] or (saved is not None and not from_form):
+            flt = saved["filter"]
+        else:
+            try:
+                flt = builder.to_filter(st)
+            except builder.BuilderError as exc:
+                error = str(exc)
+        return st, flt, builder.sort_spec(st), error
+
+    def saved_has_name(saved: dict) -> bool:
+        """``load_collection`` falls back to the id as a name; the form must not
+        pre-fill that, since a collection is never named for the owner."""
+        try:
+            raw = json.loads((filters.filters_dir(out) / f"{saved['id']}.json")
+                             .read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return bool(raw.get("name"))
+
+    def _builder_page(request: Request, cid: str | None, form, *, from_form: bool,
+                      status_code: int = 200, error: str | None = None,
+                      notes: dict | None = None):
+        saved = _saved_doc(cid)
+        conn = index.open_readonly(out)
+        if conn is None:
+            return render("empty.html", request)
+        notes = notes or {}
+        try:
+            st, flt, sort, err = _resolve(form, cid, saved, from_form)
+            error = error or err
+            player = dashboard.player_for(conn, dashboard.load())
+            res = None
+            if flt is not None:
+                res = collections_page.evaluate(
+                    conn, out, {"filter": flt, "sort": sort}, player)
+                if res.get("error") and not error:
+                    error = res["error"]
+                    res = None
+            library = dashboard.library_state(conn)
+        finally:
+            conn.close()
+        dirty = saved is None or (from_form and (
+            st["name"] != (saved["name"] if saved_has_name(saved) else "")
+            or sort != "%s:%s" % filters.parse_sort(saved["sort"])
+            or builder.norm(flt) != builder.norm(saved["filter"])))
+        last = collections_page.last_export(out)
+        entry = (last or {}).get("collections", {}).get(st["name"])
+        shown = builder.with_blank_rows(st, form.get("add") if from_form else None)
+        return render(
+            "collection.html", request, status_code=status_code, cid=cid,
+            st=shown, flt=flt, sort=sort, error=error, res=res, saved=saved,
+            dirty=dirty, shown=(res["maps"][:collections_page.PREVIEW_ROWS]
+                                if res else []),
+            exported=entry, last_export=last, library=library, notes=notes,
+            adv_json=(json.dumps(flt, indent=2) if st["advanced"] and flt else ""),
+            tag_choices=builder.tag_choices(), sort_choices=builder.sort_choices(),
+            stat_choices=builder.stat_choices(), tag_ops=builder.TAG_OPS,
+            stat_ops=builder.STAT_OPS, played_choices=builder.PLAYED,
+            statuses=filters.RANK_STATUSES, labels=builder.label_values(),
+            action=f"/collections/{cid}" if cid else "/collections/new")
+
+    @app.get("/collections", response_class=HTMLResponse)
+    def collections_list(request: Request):
+        conn = index.open_readonly(out)
+        if conn is None:
+            return render("empty.html", request)
+        try:
+            player = dashboard.player_for(conn, dashboard.load())
+            rows = collections_page.saved_rows(conn, out, player)
+            library = dashboard.library_state(conn)
+        finally:
+            conn.close()
+        return render("collections.html", request, rows=rows, library=library,
+                      last_export=collections_page.last_export(out))
+
+    @app.get("/collections/new", response_class=HTMLResponse)
+    def collection_new(request: Request):
+        q = request.query_params
+        return _builder_page(request, None, q, from_form="f" in q)
+
+    @app.get("/collections/exports/{folder}", response_class=HTMLResponse)
+    def collection_export_result(request: Request, folder: str):
+        rec = collections_page.export_record(out, folder)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="no such export")
+        return render("collection_export.html", request, rec=rec,
+                      man=rec["manifest"])
+
+    @app.get("/collections/{cid}", response_class=HTMLResponse)
+    def collection_edit(request: Request, cid: str):
+        q = request.query_params
+        return _builder_page(request, cid, q, from_form="f" in q,
+                             notes={k: q.get(k) for k in ("saved", "note")})
+
+    @app.post("/collections/save")
+    async def collection_save(request: Request):
+        form = await request.form()
+        cid = str(form.get("id") or "") or None
+        saved = _saved_doc(cid) if cid else None
+        st, flt, sort, err = _resolve(form, cid, saved, True)
+        try:
+            if err:
+                raise filters.FilterError(err)
+            if flt is None:
+                raise filters.FilterError("add at least one condition first")
+            filters.check_name(st["name"])
+            new_id = cid or str(form.get("new_id") or "").strip() \
+                or filters.slug(st["name"])
+            if not new_id:
+                raise filters.FilterError("this name gives no usable file id; "
+                                          "type one in 'file id'")
+            filters.save_collection(out, new_id, st["name"], flt, sort,
+                                    overwrite=cid is not None)
+        except filters.FilterError as exc:
+            return _builder_page(request, cid, form, from_form=True,
+                                 status_code=400, error=str(exc))
+        return _redirect(f"/collections/{new_id}?saved=1")
+
+    @app.post("/collections/{cid}/export")
+    async def collection_export_run(request: Request, cid: str):
+        _saved_doc(cid)
+        conn = index.open_readonly(out)
+        if conn is None:
+            return render("empty.html", request)
+        try:
+            player = dashboard.player_for(conn, dashboard.load())
+            ids = collections_page.carried_ids(out, cid)
+            err = None
+            try:
+                _pl, folder = collection_export.run(conn, out, ids, player=player)
+            except collection_export.ExportError as exc:
+                err = str(exc)
+        finally:
+            conn.close()
+        if err:
+            return _builder_page(request, cid, {}, from_form=False,
+                                 status_code=400, error=err)
+        if folder is None:
+            return _redirect(f"/collections/{cid}?note=unchanged")
+        return _redirect(f"/collections/exports/{folder.name}")
 
     # ---------------------------------------------------------- settings --
 

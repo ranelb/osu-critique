@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}collections · osu-critique{% endblock %}
+{% block body %}
+<section class="page-head">
+  <div>
+    <h1>collections <span class="count">{{ rows | length }}</span></h1>
+    <p class="muted">A collection is a saved filter over your map library. Build one,
+      check the list it picks, export it, import it into the game.</p>
+  </div>
+  <a class="btn" href="/collections/new">new collection</a>
+</section>
+
+{% if not library.scanned %}
+<p class="banner bad">The library was never scanned, so no filter can match anything.
+  Run <code>osu-critique library scan</code>.</p>
+{% endif %}
+
+{% if rows %}
+<section class="panel">
+  <ul class="colls">
+  {% for r in rows %}
+    <li>
+      <a class="coll-name" href="/collections/{{ r.id }}">{{ r.name }}</a>
+      {% if r.error %}
+        <span class="pill bad-pill" title="{{ r.error }}">broken</span>
+        <span class="muted coll-meta">{{ r.error }}</span>
+      {% else %}
+        <span class="coll-n">{{ r.n }} map{{ '' if r.n == 1 else 's' }}</span>
+        {% if r.export.state == 'never' %}
+          <span class="pill">not exported</span>
+        {% elif r.export.state == 'changed' %}
+          <span class="pill warn-pill" title="the filter or the member count differs from the last export ({{ r.export.n }} maps then)">changed since export</span>
+        {% else %}
+          <span class="pill good-pill">in {{ last_export.folder.split('_')[0] }}</span>
+        {% endif %}
+        {% for w in r.warnings %}<span class="pill warn-pill" title="{{ w }}">!</span>{% endfor %}
+      {% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+  <p class="fineprint">
+    {% if last_export %}Last export:
+      <a href="/collections/exports/{{ last_export.folder }}">{{ last_export.folder }}</a>.
+    {% else %}Nothing exported yet.{% endif %}
+    Files are in <code>{{ outdir }}/filters/</code>.</p>
+</section>
+{% else %}
+<section class="panel">
+  <p class="muted">No saved collections yet. <a href="/collections/new">Build the first
+    one</a>: pick a tag or a star range, read the preview, then save it under a name.</p>
+</section>
+{% endif %}
+{% endblock %}
