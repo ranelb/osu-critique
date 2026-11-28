@@ -102,19 +102,25 @@ snaps, no timing-monotony or rhythm-variance feature, no required-cursor-speed
 `features_json` keys (a `FEATURE_VERSION` bump), added *when a tag needs them*,
 and each lands with a fixture in `tests/fixtures/library/`.
 
+**Names are the owner's.** A learned tag's id is whatever the sidecar says
+(`"tag"`), and the collection it trains on is whichever the owner points at.
+Nothing is named automatically and no tag is shipped pre-trained.
+
 Retrain is never automatic. A rescan re-scores with the stored model;
 retraining is an owner action, because the training set is the owner's taste.
 
 ### 1c. Derived scores: `farm_score`
 
-A *farm score* answers "how much pp does this map give **me** per unit of
-effort". It is a derived score tag, per player, recomputed on refresh.
+A *farm score* answers "how much pp does this map give **me** per try". It is
+a derived score tag, per player, recomputed on refresh. Effort is **tries**,
+not minutes: the expected number of attempts until the play reaches the
+target (a clear at the player's target accuracy).
 
 ```
-pp_gain   = profile gain if a play at expected accuracy were added to the
-            player's top plays (weighted pp: 0.95^i over the sorted list)
-effort    = length_s * E[attempts to reach that accuracy]
-farm_score = pp_gain / effort            # pp per minute; stored as percentile
+pp_gain    = profile gain if a play at acc_target were added to the
+             player's top plays (weighted pp: 0.95^i over the sorted list)
+tries      = E[attempts until a play reaches acc_target]  = 1 / p_reach
+farm_score = pp_gain / tries             # pp per try; stored as percentile
 ```
 
 Pieces and where each comes from:
@@ -127,23 +133,27 @@ Pieces and where each comes from:
 - **Marginal profile gain, not raw pp.** A 200 pp map is worth nothing to a
   player whose top plays are all above 400. `pp_gain` inserts the candidate
   pp into the player's top-play list and takes the change in weighted total.
-  Needs the player's top plays: pp values only, from `profile.py` (API v2,
-  already used by `profile`/`status`) or, offline, from rosu-pp over the
-  stored runs. Offline is the default; the API list is an optional refinement.
-- **Expected attempts.** Fit on the player's own history: a smooth function of
-  `sr - comfort_sr` (`recommend.comfort_levels`, already defined) to
-  the observed share of plays that reach `acc_target`; attempts = `1 / p`,
-  capped (a map you will never reach is `effort = inf`, score 0). Same
-  gate as everywhere else: no number from n < 10 runs in the fitted band.
-- **Pass/fail is a gate, not a score term.** A map the player cannot plausibly
-  clear (`recommend.CLEARABLE_GAP_PP`) has `farm_score = 0`.
-- **Not conflated with weakness.** `farm_score` ranks pp per effort. It does not
+  The list is optional external input: pp values from `profile.py` (API v2,
+  already used by `profile`/`status`; allowed here, only when the owner has
+  the key configured and only for this input) or, offline, rosu-pp over the
+  stored runs. With neither, the tag is absent. The source used is printed.
+- **`p_reach` from the player's history.** For each played map, did any
+  attempt reach `acc_target` of its band, and how many attempts did that
+  take (attempts up to and including the first reach; maps never reached
+  count as censored, not as infinite). Fit a smooth function of
+  `sr - comfort_sr` (`recommend.comfort_levels`) to the per-attempt reach rate,
+  so a never-played map gets a number from its stars alone. `tries = 1 /
+  p_reach`, capped; a map the fit says is out of range (below
+  `recommend.CLEARABLE_GAP_PP`-style clearability) has `farm_score = 0`.
+  Same gate as everywhere else: no number from n < 10 runs in the fitted band;
+  played maps may use their own attempts as a prior-weighted refinement.
+- **Not conflated with weakness.** `farm_score` ranks pp per try. It does not
   use the weakness profile and does not replace `recommend`; a smart
   collection may filter on both.
 
 What it deliberately does not claim: a true pp forecast. It is a ranking over
 the library under three stated assumptions (target accuracy from history,
-attempts from history, profile list as given), printed on the card.
+tries from history, profile list as given), printed on the card.
 
 Taste tags (`aimslop`, farm, streams) and the farm score are independent: the
 combination "tag X and top farm score" is exactly what a saved filter is for.
@@ -226,33 +236,49 @@ osu-critique writes **files**, never the game's database.
   private research notes; **re-verify versions before documenting a specific
   tool in user docs**.
 
-### Our output
+### Our output and the versioning scheme
 
-For each smart collection, `out/collections/export/`:
+The wizard merges by collection name and never removes, and it reads a
+**folder** holding `collection.db`. So the *name* stays exact and the *folder*
+carries the version. Every export is a new, immutable folder:
 
-| file | purpose |
-|---|---|
-| `collection.db` | stable binary format (version int, count, then name + md5 list). Works with the wizard and with importers |
-| `<name>.osdb` | only if an importer needs it; needs a format check first |
-| `<name>.txt` | one md5 per line, for humans and for training a learned tag |
+```
+out/collections/export/
+  v0007_2026-11-28/          # monotonic counter + date; never reused or edited
+    collection.db            # stable binary: version int, count, name + md5 list
+    collections.osdb         # same content, osdb format
+    manifest.json            # per collection: name, filter hash, member count,
+                             #   added/dropped vs the previous version
+    members/<name>.txt       # one md5 per line, for humans and for training
+  LATEST                     # text file: the newest folder name
+```
 
-All collections go into **one** `collection.db` (the format holds many), so one
-wizard run imports every smart collection. The file carries the collection
-name chosen in the filter, with an optional `prefix` setting so exports are
-recognisable (`[oc] farm-streams`) and cannot be confused with the owner's own
-collections.
+- **Collection names are exact**: the saved filter's name is the in-game name,
+  no prefix, no suffix, no version in it. (Two filters with the same name are
+  an error at save time.)
+- The wizard is pointed at one version folder, which holds *only* that
+  version's `collection.db`, so there is no ambiguity about which file it
+  reads. The UI prints the folder to pick and copies `LATEST` into view.
+- All smart collections go into the one `collection.db` / `.osdb` of a
+  version (the formats hold many), so one wizard run imports all of them.
+- A folder is only written when something changed since `LATEST` (member
+  diff non-empty) or on explicit request. Old folders are never deleted by
+  us; pruning is the owner's.
+- Both `collection.db` and `.osdb` are written from the start; the `.osdb`
+  writer needs a format check against a real file before it is trusted, and
+  the `collection.db` is the one the wizard route uses.
 
 ### Import steps (shown by the UI after export)
 
 1. Close the game.
-2. Either: wizard route (put `collection.db` in a folder, point "import from a
-   previous version" at it), or run a chosen external importer on it, dry-run
-   first.
-3. Start the game; the collection appears. Merge is by name, so re-importing a
-   refreshed list **adds** maps and never removes the ones that dropped out of
-   the filter. That is a property of the import path, not something we can fix
-   from our side: document it, and offer `--replace` only when the external tool
-   supports it.
+2. First-time-setup wizard: "import content from previous version", pointed at
+   the newest version folder (the UI shows its path). An external importer
+   that reads `collection.db` or `.osdb` is an optional alternative, with its
+   own backup and dry-run; re-verify its version before documenting one.
+3. Start the game; the collections appear. Merge is by name, so importing a
+   newer version **adds** maps and never removes the ones that dropped out of
+   the filter. The version manifest lists exactly which maps dropped so the
+   owner can remove them in game by hand.
 
 ### Read side (feeding learned tags)
 
@@ -274,15 +300,15 @@ library scan  ->  tags refresh (rule + learned re-score; derived scores)
 - `collections refresh` is a command, not a boot sweep (same rule as
   `library scan`). The UI shows the scan age and the diff; **export is
   never self-scheduled.**
-- The last-exported member list is kept in `out/collections/export/.last/`, so
-  the diff ("12 added, 3 dropped") is exact. Dropped maps need manual removal
+- The diff is taken against the `LATEST` export folder's manifest, so it ("12 added, 3 dropped") is exact. Dropped maps need manual removal
   in-game under merge-by-name import; the UI says which.
 - A tag or library `FEATURE_VERSION` bump marks every dependent collection
   stale until refreshed.
 
 ## 4. Mod variants (NM first, DT on demand)
 
-Everything above is NM. DT changes the *map as played*, so it needs its own
+Everything above is NM. **First DT scope: farm tags only** (the `farm_score` and
+collections built on it); rule and learned tags stay NM until asked. DT changes the *map as played*, so it needs its own
 numbers, but computing them for the whole library is wasteful, and the
 library is thousands of maps.
 
@@ -300,12 +326,10 @@ What changes under DT (rate 1.5):
 | length, bpm | /1.5, ×1.5 |
 | pattern radius and clock | radius from the adjusted CS (unchanged by DT), but the **clock compresses**: spacing per millisecond rises, so flow/anti-flow shares (angles) are unchanged while required cursor speed and `leg_tempo` shift toward `fast` |
 | `class_keys`, geometry shares | recomputed from `classes.label(objs, radius, beat_at)` with the DT clock, since `leg_tempo` is part of the class |
-| learned tag scores | the model was trained on NM features; applied to DT features it extrapolates. Mark a DT tag score `extrapolated` until a DT-trained collection exists |
+| learned and rule tags | not computed under DT in v1 (a learned model trained on NM features would extrapolate) |
 | farm score | pp from DT stars; `acc_target` and attempts come from the player's **DT** history only, and fall back to "absent" under n < 10 DT runs, never to the NM fit |
 
-Filter syntax: a top-level `"mods": "NM" | "DT"` (default NM). Exported
-collection names carry the variant suffix (`farm-streams DT`). A DT collection
-is a separate saved filter, so NM and DT lists can differ in membership and
+Filter syntax: a top-level `"mods": "NM" | "DT"` (default NM). A DT collection is a separate saved filter with its own (exact) name, so NM and DT lists can differ in membership and
 size, which is the point.
 
 Relax/Autopilot stays out of every fit, as in `recommend`.
@@ -317,12 +341,11 @@ fixes that without relabelling the library:
 
 1. **Review panel** on the tag page: the top-K highest-scoring **non-members**
    (one per set), each with the 2-3 contributing features, a cover and the
-   map's play-link. Owner buttons: **yes** (belongs in this tag), **no**
-   (looks like it, but is not), skip.
+   map's play-link. Owner buttons: **yes** (belongs in this tag) and skip.
+   A **no** button is *later*, not v1 (below).
 2. Answers append to `out/collections/<name>.review.json` (authored sidecar,
-   `{md5, answer, at}`). *yes* extends the positive set; *no* becomes a real
-   **negative** (the first labelled negatives the model gets) and is excluded
-   from future review.
+   `{md5, answer, at}`). *yes* extends the positive set; skipped maps stay
+   unlabelled and may reappear.
 3. **Retrain** is an explicit button: it shows the CV change (AUC and
    recall-at-top-k with the new labels) next to the old one, and only replaces
    the stored model on owner confirmation. A change that makes CV worse is
@@ -333,8 +356,11 @@ fixes that without relabelling the library:
 5. Reviews are never silently applied to the owner's game collection.
 
 Guardrails: a review sample is capped and deterministic (same model = same
-list); `no` answers are never overwritten by later `yes` exports without an
-explicit change in the UI.
+list).
+
+**Later, not v1:** a `no` that becomes a permanent labelled negative (the
+model's first real negatives). Deferred by the owner; skipped maps are not
+negatives until then.
 
 ## 6. Build order
 
@@ -346,14 +372,14 @@ days, "L" = ~3-5 days.
 | 0 | `aimslop` tag PR (in flight, item 45) | learned tag + `out/collections/*.json` + `map_tags`-style storage | - | - |
 | 1 | Tag registry + rule tags | `tags.py`, `map_tags` table, `tags refresh`, 6-8 rule tags, `/tags` read-only | M | 0 (storage shape) |
 | 2 | Filter language + `collections eval` CLI | JSON filter -> SQL, deterministic, tests with the library fixtures | M | 1 |
-| 3 | Export | `collection.db` writer + `.txt`, `.last/` diff, `collections export` | S | 2 |
+| 3 | Export | versioned folders, `collection.db` + `.osdb` writers, manifest diff, `collections export` | M | 2 |
 | 4 | Web: `/collections` list + builder + live preview + save/export | the page | L | 2, 3 |
 | 5 | Learned tags generalised | `tags train <tag>` for any collection, model file, PU report, `weak` marking | M | 1, 0 |
-| 6 | Review loop | review panel, `*.review.json`, retrain-with-diff | M | 5 |
-| 7 | `farm_score` | rosu pp at target acc, profile-gain, attempts fit, gates, docs | L | 1 |
-| 8 | DT variants | `map_variant`, lazy compute, `mods` leaf, DT-aware export names | M | 2, 7 |
+| 6 | Review loop (yes/skip only) | review panel, `*.review.json`, retrain-with-diff | M | 5 |
+| 7 | `farm_score` (pp per try) | rosu pp at target acc, profile-gain (optional API top plays), tries fit from history, gates, docs | L | 1 |
+| 8 | DT variants, farm tags only | `map_variant`, lazy compute, `mods` leaf | M | 2, 7 |
 | 9 | New features (snap-chain, timing monotony, required cursor speed, SV) | `FEATURE_VERSION` bump + fixtures; only if a tag shows it needs them | M each | per tag |
-| 10 | `.osdb` writer | only if an importer cannot take `collection.db` | S | 3 |
+| 10 | Permanent-negative `no` in review | deferred by the owner | S | 6 |
 
 Stages 1-4 give a usable product (rule-tag smart collections exported to the
 game). Stage 7 is the riskiest and the one most worth the owner reading before
@@ -373,22 +399,19 @@ it starts.
   copy run by the owner, never the live file.
 - **Tags are taste**: "your tag", not a property of the map.
 
-## Open questions (need the owner)
+## Decisions (owner)
 
-1. Which collection names get a learned tag, and what should each tag be
-   called? (Only one named collection exists today; the rest are new.)
-2. Import route: wizard (`collection.db`, ships with the game) or a specific
-   external importer? Is "adds only, never removes" acceptable, or should
-   exports be versioned names?
-3. Name prefix for exported collections, or exact names?
-4. Farm score: does "pp per minute of effort" match how pp is actually farmed,
-   or is the target "highest pp per attempt / per clear"? Is the effort cost
-   mostly time, or retries?
-5. Is a top-plays list from the API v2 acceptable as an optional input to the
-   farm score (the offline fallback exists), given the existing "no network
-   unless `--status`/`profile`" rule?
-6. DT: which DT tags matter first (the same set as NM, or farm only)?
-7. Do you want `no` answers in review to be permanent negatives, or only
-   "not now"?
-8. Is the stable-compatible `collection.db` sufficient, or do you also want
-   `.osdb` (extra metadata) from the start?
+1. **Learned tags:** the owner names them; the name is the sidecar's `tag`
+   and the collection is the one they point at. No auto naming.
+2. **Import route:** the first-time-setup wizard. Exports are versioned
+   folders (section 3); names inside stay exact.
+3. **Collection names:** exact, no prefix.
+4. **Farm effort:** pp per try, tries from the player's own history
+   (section 1c), not per minute.
+5. **API top plays:** allowed as an optional farm-score input.
+6. **DT:** farm tags first; other tags stay NM.
+7. **Review `no`:** not in v1; a permanent-negative `no` is a later stage.
+8. **Formats:** both `collection.db` and `.osdb` are written from v1.
+
+Still unverified before stage 3: the `.osdb` layout against a real file, and
+the wizard's behaviour with a folder holding only `collection.db`.
