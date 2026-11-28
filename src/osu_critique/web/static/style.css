@@ -745,49 +745,10 @@ p.question { margin: .5rem 0 0; font-size: 1.02rem; color: #e9c7d8;
 
 /* ---------------------------------------------------------- dashboard ---- */
 
-/* ------------------------------------------------------------------ hero ---
-   The only place a picture sits behind type. It is the cover of the map you
-   played last, sharp on the right, and the numbers stand on ink on the left —
-   a blurred wash under text is what makes a dashboard look like a landing page. */
-.hero { position: relative; overflow: hidden; isolation: isolate;
-  margin: 0 0 .2rem; border-radius: var(--radius); border: 1px solid var(--line); }
-.hero-art { position: absolute; inset: 0 0 0 30%; z-index: -2; }
-.hero-art img { width: 100%; height: 100%; object-fit: cover; object-position: 72% 40%;
-  filter: saturate(1.06) contrast(1.02); }
-.hero-veil { position: absolute; inset: 0; z-index: -1;
-  background:
-    linear-gradient(90deg, #0d0a13 0%, #0d0a13fe 42%, #0d0a13f7 56%,
-                    #0d0a13b3 70%, #0d0a1373 84%, #0d0a1333 100%),
-    linear-gradient(180deg, #08070d1a 0%, #08070d00 45%, #08070d99 100%); }
-.hero-body { padding: clamp(1.3rem, 3vw, 2.4rem) clamp(1.2rem, 3vw, 2rem)
-    clamp(1.2rem, 2.4vw, 1.8rem);
-  min-height: clamp(260px, 28vh, 340px); display: flex; flex-direction: column;
-  justify-content: flex-end; gap: .2rem; max-width: min(620px, 62%); }
-.hero-eyebrow { margin: 0 0 1rem; font-size: var(--t-small); color: var(--muted); }
-.hero-eyebrow b { color: var(--text); font-weight: 600; }
-.hero-figures { display: flex; align-items: flex-end; gap: clamp(.9rem, 2vw, 2rem);
-  flex-wrap: wrap; }
-.hfig { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.hfig .n { font-family: var(--sans); font-weight: 700; font-size: clamp(1.5rem, 2.9vw, 2.2rem);
-  letter-spacing: -.055em; line-height: 1; font-variant-numeric: tabular-nums; }
-.hfig.lead .n { font-size: clamp(2.3rem, 4.5vw, 3.4rem); letter-spacing: -.06em;
-  line-height: .92; }
-.hfig.above .n { color: var(--cyan); }
-.hfig .n u { text-decoration: none; font-size: .42em; color: var(--muted); margin-left: .06em; }
-.hfig .l { font-size: var(--t-label); color: var(--muted); }
-.hfig .l b { color: var(--text); font-weight: 600; }
-.hero-last .osu-open, .hero-last .osu-open:hover { background: var(--pink);
-  border-color: transparent; color: #1a0611; border-radius: 999px;
-  padding: .5rem 1rem .5rem .8rem; font-weight: 600; font-size: var(--t-body); }
-.hero-last .osu-open:hover { background: var(--pink-2); }
-.hero-last { margin-top: 1.4rem; display: flex; flex-direction: column;
-  align-items: flex-start; gap: .45rem; }
-.hero-when { margin: 0; font-size: var(--t-label); color: var(--dim); }
-.hero-song { font-size: var(--t-lead); font-weight: 600; line-height: 1.3;
-  max-width: 32ch; }
-.hero-song:hover { color: var(--pink); }
-.hero-mods { display: block; font-size: var(--t-label); color: var(--muted);
-  font-family: var(--mono); font-weight: 400; margin-top: 1px; }
+/* One line: last play, then the form behind it. The picks are the page. */
+.hero-line { margin: 0 0 .9rem; font-size: var(--t-body); color: var(--text); }
+.hero-line .sep { color: var(--dim); margin: 0 .35rem; }
+.hero-line a { font-weight: 600; }
 
 /* --------------------------------------------------------------- widgets --- */
 .wgrid { display: grid; gap: 0; margin: .8rem 0 .2rem; }
@@ -820,6 +781,15 @@ p.question { margin: .5rem 0 0; font-size: 1.02rem; color: #e9c7d8;
 .rec-ver { font-size: var(--t-label); color: var(--dim); }
 .rec-why { font-size: var(--t-body); color: var(--muted); margin: .1rem 0 .2rem;
   line-height: 1.55; max-width: 68ch; }
+.rec-do { margin: .15rem 0 .3rem; font-size: var(--t-body); color: var(--muted); }
+.rec-do b { color: var(--text); font-weight: 600; }
+.rec-do .pill { margin-right: .35rem; }
+.weaklist { margin: .6rem 0 0; padding-left: 1.1rem; display: grid; gap: .35rem; }
+.weaklist .over { color: var(--red); } .weaklist .under { color: var(--cyan); }
+details.more { margin: .8rem 0 0; }
+details.more > summary { cursor: pointer; font-size: var(--t-small); color: var(--muted); }
+details.more > summary:hover { color: var(--text); }
+details.more[open] > summary { margin-bottom: .6rem; }
 .rec-why b { color: var(--text); font-weight: 600; }
 .rec-why .over { color: var(--red); font-weight: 600; }
 .rec-why .under { color: var(--cyan); font-weight: 600; }
@@ -889,38 +859,11 @@ svg.trend .dot.under { fill: var(--gold); }
   z-index: 1; }
 @keyframes trend-draw { to { stroke-dashoffset: 0; } }
 
-/* ------------------------------------------------------- recent / calendar -- */
-.recent { display: grid; gap: 1px; }
-.rrow { display: grid; grid-template-columns: 44px minmax(0, 1fr) 46px 74px 66px 46px;
-  align-items: center; gap: .8rem; padding: .35rem .4rem; border-radius: 6px;
-  transition: background .15s; }
-.rrow:hover { background: var(--panel); }
-.rrow img { width: 44px; height: 32px; object-fit: cover; border-radius: 4px;
-  filter: saturate(.95); display: block; }
-.rrow .t { min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; font-size: var(--t-body); }
-.rrow .m { font-family: var(--mono); font-size: var(--t-label); color: var(--dim); }
-.rrow .acc { font-family: var(--mono); font-size: var(--t-body); text-align: right; }
-.rrow .ur { font-family: var(--mono); font-size: var(--t-small); text-align: right;
-  color: var(--muted); }
-.rrow .go { font-size: var(--t-label); color: var(--dim); text-align: right; }
-.rrow:hover .go { color: var(--pink); }
-
 .spark { display: block; width: 100%; aspect-ratio: 300 / 80; margin: .4rem 0 .6rem;
          background: none; border: 0; border-radius: 0; padding: 0; }
 .spark polyline { fill: none; stroke: var(--pink); stroke-width: 1.2;
                   vector-effect: non-scaling-stroke; stroke-linejoin: round; }
 .spark circle { fill: var(--pink); }
-
-.cal { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 9px);
-       gap: 3px; overflow-x: auto; padding-bottom: .35rem; margin: .4rem 0 .2rem; }
-.cel { width: 9px; height: 9px; border-radius: 2px; background: #ffffff0b; }
-.cel.l1 { background: #ff66aa26; }
-.cel.l2 { background: #ff66aa4a; }
-.cel.l3 { background: #ff66aa73; }
-.cel.l4 { background: #ff66aa9e; }
-.cel.future { background: transparent; border: 1px solid #ffffff0a; }
-.cal-legend { font-family: var(--mono); font-size: var(--t-label); color: var(--dim); }
 
 table.data tr.is-weak td { background: #ff5f6d0d; }
 

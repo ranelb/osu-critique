@@ -11,6 +11,9 @@ from pathlib import Path
 
 from ..index import get_beatmap, get_run, runs_for_map
 
+#: cards per /maps page (the pager does the rest; 800 covers is a phone-killer)
+MAPS_PER_PAGE = 60
+
 #: Every ordering the list page offers, as (key, SQL, label).
 SORTS = {
     "recent": ("last_played DESC", "recent"),
@@ -57,7 +60,7 @@ def _misses(counts_json):
 # ------------------------------------------------------------------- list ----
 
 def list_maps(conn, q=None, sort="recent", status=None, trust_only=False,
-              limit=120, offset=0) -> dict:
+              limit=MAPS_PER_PAGE, offset=0) -> dict:
     """One card per beatmap, aggregated over its (de-duplicated) attempts."""
     order_sql, order_label = SORTS.get(sort, SORTS["recent"])
     where = ["r.beatmap_md5 <> ''"]
@@ -170,10 +173,32 @@ def _cross_attempt(attempts: list[dict]) -> dict | None:
     except Exception:  # a shape change in one artifact must not kill the page
         return None
     mp = next((m for m in block["maps"] if m["n_attempts"] >= 2), None)
+    if mp is not None:
+        # the three biggest moves between first and latest attempt, either way
+        reported = [r for r in (mp.get("families") or []) + (mp.get("shapes") or [])
+                    if r.get("reported") and r.get("delta_pts") is not None]
+        reported.sort(key=lambda r: (-abs(r["delta_pts"]), r["name"]))
+        mp["top"] = reported[:3]
     return mp
 
 
 # -------------------------------------------------------------------- run ----
+
+def _target(report_sections: list) -> dict | None:
+    """The one actionable thing: the critique's primary-target line, plus the
+    few pattern rows behind it. Both are lifted out of the ``patterns`` section,
+    so the page and ``osu-critique report`` can never disagree."""
+    sec = next((x for x in report_sections if x["id"] == "patterns"), None)
+    if sec is None:
+        return None
+    note = next((i for i in sec["items"] if i["kind"] == "note"), None)
+    table = next((i for i in sec["items"] if i["kind"] == "table"), None)
+    if note is None:
+        return None
+    return {"note": note,
+            "columns": table["columns"] if table else [],
+            "rows": table["rows"][:4] if table else []}
+
 
 #: The object table shows the rows worth looking at, not 900 300s.
 INTERESTING = ("miss", "100", "50")
@@ -207,6 +232,7 @@ def run_page(conn, run_id: str) -> dict | None:
     duration = max((o.get("t") or 0) for o in objects) if objects else 0
     return {
         "run": run,
+        "target": _target(report_sections),
         "metrics": metrics,
         "beatmap": beatmap,
         "title_display": title or run.get("map_name") or "run",
@@ -234,8 +260,10 @@ def run_page(conn, run_id: str) -> dict | None:
 #: the block holds, never a metric that is already on the cards above.
 def run_toc(page: dict) -> list:
     notes = page.get("notes") or {}
-    entries = [{"id": "stats", "label": "summary"},
-               {"id": "chart", "label": "chart"}]
+    entries = [{"id": "stats", "label": "summary"}]
+    if page.get("target"):
+        entries.append({"id": "target", "label": "work on"})
+    entries.append({"id": "chart", "label": "chart"})
     if page.get("boards", {}).get("misses"):
         entries.append({"id": "boards", "label": "boards",
                         "count": len(page["boards"]["misses"])})

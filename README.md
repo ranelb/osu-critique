@@ -106,7 +106,7 @@ See [Commands](#commands) for every command, or run `osu-critique --help`.
 | **Stars/pp** | `stars`, `pp` | optional extra (`[stars]`) | star ratings and pp per play |
 | **Profile** | `profile` | osu! API creds (BYO, optional) | player stats for context |
 | **Status** | `status` | osu! API creds (BYO, optional) | pp-eligible vs unranked split |
-| **Web** | `serve` | optional extra (`[web]`) | local frontend: a configurable dashboard (recommendations, skill profile, form, trend, calendar), the map showcase, run pages with near-miss boards, the ask tab, the feed, **learn** (the glossary), settings |
+| **Web** | `serve` | optional extra (`[web]`) | local frontend: a configurable dashboard (play next, weak spots, trend), the map showcase, run pages with near-miss boards, the ask tab, the feed, **learn** (the glossary), settings |
 | **Library** | `library scan` | optional extra (`[stars]`) for star ratings | map-side features for **every installed beatmap**, played or not — the candidate pool behind map recommendations |
 | **Recommend** | `recommend` | no | what to play next: your weaknesses from miss rates, then maps that train them (`new` / `improver` / `maintain`), each with its own evidence line |
 | **Annotate** | `annotate` | no | notes the coach reads, in map time |

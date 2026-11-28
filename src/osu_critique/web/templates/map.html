@@ -68,28 +68,47 @@
     <p class="fineprint">first → latest of {{ cross_attempt.n_attempts }} attempts:
       {{ cross_attempt.attempts[0].played_at | when }}
       → {{ cross_attempt.attempts[-1].played_at | when }}.</p>
+    {% if cross_attempt.top %}
+    <div class="tscroll"><table class="data tight">
+      <thead><tr><th>biggest moves</th><th class="num">first</th><th class="num">latest</th>
+        <th class="num">Δ</th><th class="num">n (min)</th></tr></thead>
+      <tbody>
+      {% for f in cross_attempt.top %}
+        <tr>
+          <td>{{ f.name }}</td>
+          <td class="num">{{ f.rates[0] | pct(1) }}</td>
+          <td class="num">{{ f.rates[-1] | pct(1) }}</td>
+          <td class="num {{ 'neg' if f.delta_pts > 0 else 'pos' }}">{{ '%+.1f' | format(f.delta_pts) }} pts</td>
+          <td class="num muted">{{ f.n | min }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    {% endif %}
+    <details class="more"><summary>every family and shape</summary>
     {% for group_key, label in [('families', 'families'), ('shapes', 'shapes')] %}
-      {% set rows = cross_attempt[group_key] | selectattr('reported') | list %}
-      {% if rows %}
-      <div class="tscroll"><table class="data tight">
-        <thead><tr><th>{{ label }}</th><th class="num">first</th><th class="num">latest</th>
-          <th class="num">Δ</th><th class="num">n (min)</th></tr></thead>
-        <tbody>
-        {% for f in rows %}
-          <tr>
-            <td>{{ f.name }}</td>
-            <td class="num">{{ f.rates[0] | pct(1) }}</td>
-            <td class="num">{{ f.rates[-1] | pct(1) }}</td>
-            <td class="num {{ 'neg' if f.delta_pts > 0 else 'pos' }}">{{ '%+.1f' | format(f.delta_pts) }} pts</td>
-            <td class="num muted">{{ f.n | min }}</td>
-          </tr>
-        {% endfor %}
-        </tbody>
-      </table></div>
-      {% endif %}
-    {% endfor %}
+        {% set rows = cross_attempt[group_key] | selectattr('reported') | list %}
+        {% if rows %}
+        <div class="tscroll"><table class="data tight">
+          <thead><tr><th>{{ label }}</th><th class="num">first</th><th class="num">latest</th>
+            <th class="num">Δ</th><th class="num">n (min)</th></tr></thead>
+          <tbody>
+          {% for f in rows %}
+            <tr>
+              <td>{{ f.name }}</td>
+              <td class="num">{{ f.rates[0] | pct(1) }}</td>
+              <td class="num">{{ f.rates[-1] | pct(1) }}</td>
+              <td class="num {{ 'neg' if f.delta_pts > 0 else 'pos' }}">{{ '%+.1f' | format(f.delta_pts) }} pts</td>
+              <td class="num muted">{{ f.n | min }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table></div>
+        {% endif %}
+      {% endfor %}
+    </details>
     <p class="fineprint">A rate is only reported where the bucket has at least the map's solid gate
-      ({{ cross_attempt.gate }} objects). “consistent weakness” = worse than the play's own rate in
+      ({{ cross_attempt.gate | round(0) | int }} objects). “consistent weakness” = worse than the play's own rate in
       every attempt; “swings” is one-off noise until explained. The full per-attempt table is
       <code>osu-critique attempts out/</code>.</p>
   </section>

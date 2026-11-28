@@ -63,6 +63,24 @@
       <span class="k2">{{ run.whiffed_presses }} whiffed presses</span></div>
   </section>
 
+  {% if target %}
+  <details class="panel fold" id="target" open>
+    <summary>
+      <span class="st">What to work on</span>
+      <span class="peek">the deterministic critique's primary target</span>
+    </summary>
+    <p class="rnote {{ target.note.tone }}">{{ target.note.text }}</p>
+    {% if target.rows %}
+    <div class="rscroll"><table class="data tight rtable">
+      <thead><tr>{% for c in target.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for row in target.rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table></div>
+    {% endif %}
+    <p class="fineprint">Everything else the critique found is in the folds below.
+      <a href="/ask?runs={{ run.run_id }}">Ask a model about this run →</a></p>
+  </details>
+  {% endif %}
+
   <section class="panel" id="chart">
     <h2>Hit error over the map</h2>
     <canvas id="hiterror" class="chart" height="220"

@@ -462,6 +462,10 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
     @app.get("/feed", response_class=HTMLResponse)
     def feed(request: Request):
         items = digest.load_digests(out)
+        # "0 plays over 0 maps" says nothing: count them, do not render them
+        n_empty = sum(1 for i in items if i["data"] and not i["data"].get("n_runs"))
+        items = [i for i in items
+                 if not (i["data"] and not i["data"].get("n_runs"))]
         marker, _epoch = digest.last_digest(out)
         conn = index.open_readonly(out)
         n_new = 0
@@ -482,6 +486,7 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
                for i, item in enumerate(items, 1) if item["data"]]
         from .. import export as export_mod
         return render("feed.html", request, items=items, marker=marker,
+                      n_empty=n_empty,
                       n_new=n_new, toc=toc,
                       export_enabled=export_mod.enabled(),
                       export_binary=export_mod.binary_path() is not None)

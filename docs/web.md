@@ -17,8 +17,8 @@ skip), then serves until interrupted.
 
 | route | content |
 |---|---|
-| `/` | the **dashboard**: configurable widgets — form (30/90 d), recommendations, skill profile, weak spots, accuracy+UR trend, activity calendar, recently played, what's new. See [The dashboard](#the-dashboard). |
-| `/maps` | one card per beatmap: cover, difficulty, star pill, ranked status, attempts, best accuracy, last played. Search by artist/title/difficulty; sort by recency, accuracy, SR, attempts or pp; filter by status or "trustworthy only". |
+| `/` | the **dashboard**: a one-line hero (last play, 30 d only when it has plays, 90 d form) and three widgets — play next (3 cards, each with the evidence for why that map), weak spots (one merged list), accuracy+UR trend. See [The dashboard](#the-dashboard). |
+| `/maps` | one card per beatmap: cover, difficulty, star pill, ranked status, attempts, best accuracy, last played. Search by artist/title/difficulty; sort by recency, accuracy, SR, attempts or pp; filter by status or "trustworthy only". 60 cards a page, with a pager. |
 | `/learn` | the glossary: every term the dashboard prints, defined once with an anchor, a one-liner and how it is computed. Linked from every card label (native `title` tooltip) and from the widget headers. See [Teaching](#teaching). |
 | `/settings` | dashboard layout (player, stretch, card count, buckets, widget order/windows), the blacklist manager, and read-only resolved paths. See [Settings](#settings). |
 | `POST /blacklist`, `POST /blacklist/remove` | the × on a card and the manager: add/remove a difficulty or a whole beatmapset. Canonical in `out/blacklist.json` (see [recommend.md](recommend.md)). |
@@ -29,7 +29,7 @@ skip), then serves until interrupted.
 | `/api/cover/<md5>?size=card\|hero` | the cached cover, fetched once from `assets.ppy.sh`. |
 | `/ask` | the selection picker (replays, whole maps, time ranges, a mod filter, an attempts-per-map filter), an optional question, the generate button, the summary as text, and the stored answers — the answer first, the input it read underneath. Old `/critique` links 301 here. See `docs/ask.md`. |
 | `/ask/<hash>` | one stored answer: the question, the answer, the exact summary it read, and the selection. |
-| `/feed` | the written digests as pages — stat cards, linked plays, map cards with art, and a **digest now** button (see [export.md](export.md)). |
+| `/feed` | the written digests as pages — stat cards, linked plays, map cards with art, and a **digest now** button (see [export.md](export.md)). Digests with no plays are counted, not rendered. |
 | `/run/<id>/frames` | **501** — reserved for replay playback, deliberately unimplemented. |
 
 `run_id` is the replay's md5, or `tag:<tag>` for the four pre-schema artifacts
@@ -107,7 +107,7 @@ widget, in order.
   cold scan is ~150 s and a boot stall on a phone-first tool is worse than a
   stale candidate list.
 - **Charts are precomputed geometry.** The trend widget's points are turned
-  into an SVG polyline in Python, the calendar into a level 0–4 per day; the
+  into an SVG polyline in Python; the
   template does no arithmetic. That is also why the dashboard needs no
   JavaScript: no canvas, no client-side data.
 

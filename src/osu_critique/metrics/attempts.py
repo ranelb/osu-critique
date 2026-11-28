@@ -196,6 +196,13 @@ def compare(attempts, min_n=None):
     }
 
 
+def _names(names, cap=3):
+    """At most ``cap`` names: a sentence naming twelve things concludes nothing."""
+    names = list(names)
+    text = ", ".join(names[:cap])
+    return text + (f" (+{len(names) - cap} more)" if len(names) > cap else "")
+
+
 def _verdict(stable, volatile, n_attempts):
     if not stable and not volatile:
         return (f"{n_attempts} attempts: nothing consistently worse than the play "
@@ -203,10 +210,10 @@ def _verdict(stable, volatile, n_attempts):
     bits = []
     if stable:
         bits.append("consistent weakness (worse than the play in every attempt): "
-                    + ", ".join(stable))
+                    + _names(stable))
     if volatile:
         bits.append("swings between attempts (one-off or session noise until "
-                    "explained, not a stable weakness): " + ", ".join(volatile))
+                    "explained, not a stable weakness): " + _names(volatile))
     return f"{n_attempts} attempts — " + "; ".join(bits) + "."
 
 
