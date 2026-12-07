@@ -24,6 +24,7 @@ from pathlib import Path
 
 MARKER_NAME = ".last"
 INGEST_MARKER_NAME = ".ingest"
+FAILED_NAME = ".failed"
 WINDOW_NAME = ".window"
 
 
@@ -94,6 +95,32 @@ def _write_ingest_marker(outdir, epoch: float) -> None:
     path.write_text(f"{epoch:.3f}\n")
 
 
+def failed_path(outdir) -> Path:
+    return digests_dir(outdir) / FAILED_NAME
+
+
+def load_failed(outdir) -> dict[str, str]:
+    """Replays the last ingest could not analyse: ``{path: "ErrClass: msg"}``.
+
+    The watermark moves past them like any other file, so without this list a
+    replay that failed once (a parser bug, say) would never be looked at again.
+    """
+    try:
+        data = json.loads(failed_path(outdir).read_text())
+    except (OSError, ValueError):
+        return {}
+    return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
+def _write_failed(outdir, failed: dict[str, str]) -> None:
+    path = failed_path(outdir)
+    if not failed:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(failed, indent=1, sort_keys=True) + "\n")
+
+
 def _now() -> datetime:
     """Naive local time: it must compare lexicographically with ``played_at``,
     which comes from the replay's own local timestamp."""
@@ -121,14 +148,17 @@ def ingest(outdir=None, since_epoch: float = 0.0, limit: int | None = None,
     out = Path(outdir or _outdir())
     started = time.time()
     stats = {"candidates": 0, "analysed": 0, "known": 0, "failed": 0,
-             "seconds": 0.0, "tags": []}
+             "retried": 0, "seconds": 0.0, "tags": [], "errors": {}}
     if limit is not None and limit <= 0:
         stats["seconds"] = round(time.time() - started, 1)
         return stats
 
     known = _known_replay_md5(out)
+    previously_failed = load_failed(out)
 
     def is_new(path):
+        if str(path) in previously_failed:
+            return os.path.exists(path)
         try:
             return os.path.getmtime(path) > since_epoch
         except OSError:
@@ -141,11 +171,25 @@ def ingest(outdir=None, since_epoch: float = 0.0, limit: int | None = None,
     # a file written after this pass stays newer than the watermark and is
     # picked up next time, while a file exported *before* an earlier marker can
     # no longer be skipped by it
-    stats["watermark"] = max([since_epoch] + [_mtime(r) for _s, r, _m in pairs]
-                             + _export_mtimes())
+    # (with a limit, only as far as the files actually looked at, or the rest
+    # of the backlog would be skipped the same way). Failures are carried in
+    # ``.failed`` instead of holding the watermark back.
+    if limit is None:
+        stats["watermark"] = max([since_epoch] + [_mtime(r) for _s, r, _m in pairs]
+                                 + _export_mtimes())
+    else:
+        stats["watermark"] = max([since_epoch]
+                                 + [_mtime(r) for _s, r, _m in candidates])
+    failed_now: dict[str, str] = {}
+    if limit is not None:   # unseen old failures stay queued
+        seen = {str(r) for _s, r, _m in candidates}
+        failed_now.update({p: e for p, e in previously_failed.items()
+                           if p not in seen and os.path.exists(p)})
 
     taken: set[str] = set()
     for _source, replay_path, map_path in candidates:
+        if str(replay_path) in previously_failed:
+            stats["retried"] += 1
         md5 = _replay_md5(replay_path)
         if md5 and md5 in known:
             stats["known"] += 1
@@ -161,9 +205,13 @@ def ingest(outdir=None, since_epoch: float = 0.0, limit: int | None = None,
                 print(f"  analysed {tag}", file=sys.stderr)
         except Exception as exc:  # one bad replay must not stop the digest
             stats["failed"] += 1
+            kind = type(exc).__name__
+            stats["errors"][kind] = stats["errors"].get(kind, 0) + 1
+            failed_now[str(replay_path)] = f"{kind}: {exc}"[:300]
             if not quiet:
                 print(f"  ! skipped {os.path.basename(replay_path)}: "
                       f"{type(exc).__name__}: {exc}", file=sys.stderr)
+    _write_failed(out, failed_now)
     if stats["analysed"]:
         index.sweep(out, quiet=True)
     stats["seconds"] = round(time.time() - started, 1)
@@ -205,8 +253,8 @@ def _known_replay_md5(out: Path) -> set[str]:
 
 def _replay_md5(path) -> str | None:
     try:
-        import slider
-        replay = slider.Replay.from_path(path, retrieve_beatmap=False)
+        from .io.replay import load_replay
+        replay = load_replay(path)
         return getattr(replay, "replay_md5", None)
     except Exception:
         return None
@@ -495,6 +543,16 @@ def _write(out: Path, now: datetime, text: str, data: dict) -> Path:
 
 def render(d: dict) -> str:
     lines = [f"# Digest — {d['generated'][:16].replace('T', ' ')}", ""]
+    ingest = d.get("ingest") or {}
+    if ingest.get("failed"):
+        errors = ingest.get("errors") or {}
+        why = ", ".join(f"{k} ×{v}" for k, v in
+                        sorted(errors.items(), key=lambda kv: -kv[1]))
+        n = ingest["failed"]
+        lines.append(f"**⚠ {n} replay{'' if n == 1 else 's'} failed to analyse**"
+                     + (f" ({why})" if why else "")
+                     + "; queued for retry in `digests/.failed`.")
+        lines.append("")
     if d["n_runs"]:
         lines.append(f"**{d['n_runs']} new play{'' if d['n_runs'] == 1 else 's'} "
                      f"over {d['n_maps']} map{'' if d['n_maps'] == 1 else 's'}** "
@@ -505,7 +563,6 @@ def render(d: dict) -> str:
     if exported.get("exported"):
         lines.append(f"Exported {exported['exported']} replay"
                      f"{'' if exported['exported'] == 1 else 's'} from osu! first.")
-    ingest = d.get("ingest") or {}
     if ingest.get("analysed") or ingest.get("failed") or ingest.get("candidates"):
         lines.append("")
         lines.append(f"Ingest: {ingest.get('analysed', 0)} analysed, "

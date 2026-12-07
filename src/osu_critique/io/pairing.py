@@ -100,13 +100,13 @@ def index_maps_folder(maps: Path, cache: Path) -> dict[str, str]:
 
 def _pair_by_md5(replays, index, label):
     """Pair replays to maps by md5; returns [(replay, map)]."""
-    import slider as _slider
+    from .replay import load_replay
     pairs = []
     for rp in sorted(replays):
         try:
-            md5 = _slider.Replay.from_path(rp, retrieve_beatmap=False).beatmap_md5
+            md5 = load_replay(rp).beatmap_md5
         except Exception:
-            # slider 0.8.4 raises on lazer life-bar offsets like '8129.88'; the
+            # a replay slider still cannot parse (truncated, odd encoder): the
             # md5 is in the header, so the pair survives and the caller decides
             # what to do with a replay whose frames it cannot read
             md5 = read_header_md5(rp)

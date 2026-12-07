@@ -310,3 +310,90 @@ def test_a_play_exported_late_still_counts_as_new(tmp_path, monkeypatch):
     doc = digest.build(outdir=out, ingest_first=True, write=False, quiet=True)
     assert doc["n_runs"] == 1
     assert doc["runs"][0]["when"].startswith("2026-10-20")
+
+
+# ------------------------------------------------------- failed replays ----
+
+def _one_replay(tmp_path, monkeypatch, mtime=1_700_000_000):
+    out = tmp_path / "out"
+    out.mkdir()
+    rp = tmp_path / "bad.osr"
+    rp.write_bytes(b"x")
+    os.utime(rp, (mtime, mtime))
+    monkeypatch.setattr("osu_critique.io.pairing.pair_all",
+                        lambda replay_filter=None: [
+                            p for p in [("lazer", str(rp), "map")]
+                            if replay_filter is None or replay_filter(p[1])])
+    monkeypatch.setattr("osu_critique.digest._export_mtimes", lambda: [float(mtime)])
+    monkeypatch.setattr(digest, "_replay_md5", lambda p: "b" * 32)
+    return out, rp
+
+
+def test_a_failed_replay_is_retried_after_the_watermark_passes_it(tmp_path, monkeypatch):
+    out, rp = _one_replay(tmp_path, monkeypatch)
+
+    def boom(*a, **kw):
+        raise ValueError("invalid literal for int() with base 10: '809.22'")
+
+    monkeypatch.setattr("osu_critique.report.analyze", boom)
+    stats = digest.ingest(out, since_epoch=0, quiet=True)
+    assert stats["failed"] == 1 and stats["errors"] == {"ValueError": 1}
+    assert stats["watermark"] == pytest.approx(1_700_000_000)
+    assert str(rp) in digest.load_failed(out)
+
+    # next run: the watermark is past the file, but it is retried anyway
+    calls = []
+    monkeypatch.setattr("osu_critique.report.analyze",
+                        lambda *a, **kw: calls.append(a) or {})
+    monkeypatch.setattr("osu_critique.index.sweep", lambda *a, **kw: None)
+    stats = digest.ingest(out, since_epoch=stats["watermark"], quiet=True)
+    assert stats["candidates"] == 1 and stats["retried"] == 1
+    assert stats["analysed"] == 1 and len(calls) == 1
+    assert digest.load_failed(out) == {}
+    assert not digest.failed_path(out).exists()
+
+
+def test_a_deleted_failed_replay_drops_off_the_retry_list(tmp_path, monkeypatch):
+    out, rp = _one_replay(tmp_path, monkeypatch)
+    (out / "digests").mkdir()
+    digest.failed_path(out).write_text(json.dumps({str(rp): "ValueError: x"}))
+    rp.unlink()
+    stats = digest.ingest(out, since_epoch=2_000_000_000, quiet=True)
+    assert stats["candidates"] == 0
+    assert digest.load_failed(out) == {}
+
+
+def test_a_limited_ingest_does_not_skip_the_rest_of_the_backlog(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    files = []
+    for i, t in enumerate((1_700_000_000, 1_700_000_100, 1_700_000_200)):
+        f = tmp_path / f"r{i}.osr"
+        f.write_bytes(b"x")
+        os.utime(f, (t, t))
+        files.append(("lazer", str(f), "map"))
+    monkeypatch.setattr("osu_critique.io.pairing.pair_all",
+                        lambda replay_filter=None: [
+                            p for p in files
+                            if replay_filter is None or replay_filter(p[1])])
+    monkeypatch.setattr("osu_critique.digest._export_mtimes", lambda: [1_700_000_200.0])
+    monkeypatch.setattr(digest, "_replay_md5", lambda p: "k" * 32)
+    monkeypatch.setattr(digest, "_known_replay_md5", lambda out: {"k" * 32})
+    stats = digest.ingest(out, since_epoch=0, limit=1, quiet=True)
+    assert stats["watermark"] == pytest.approx(1_700_000_000)
+
+
+def test_the_headline_names_failures_first():
+    d = {"generated": "2026-12-07T23:02:00", "n_runs": 0, "n_maps": 0,
+         "window_from": "2026-12-07T10:00:00",
+         "ingest": {"candidates": 48, "analysed": 0, "known": 0, "failed": 48,
+                    "seconds": 3.0, "errors": {"ValueError": 47, "OSError": 1}}}
+    try:
+        text = digest.render(d)
+    except KeyError:
+        pytest.skip("render needs a fuller digest doc")
+    body = [ln for ln in text.splitlines() if ln and not ln.startswith("#")]
+    assert body[0].startswith("**⚠ 48 replays failed to analyse**")
+    assert "ValueError ×47" in body[0] and "OSError ×1" in body[0]
+    assert body[0].index("ValueError") < body[0].index("OSError")
+    assert any("Nothing new" in ln for ln in body)

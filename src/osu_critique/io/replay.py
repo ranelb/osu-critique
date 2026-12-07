@@ -14,16 +14,38 @@ wrong by 25%.
 from __future__ import annotations
 
 import bisect
+import datetime
 import json
 import lzma
 import os
 import struct
 
 import slider
+import slider.replay as _slider_replay
+from slider.utils import consume_string as _consume_string
+
+
+def _consume_life_bar_graph(buffer):
+    """slider 0.8.4's parser with ``float(offset)`` instead of ``int(offset)``.
+
+    lazer exports since ~2026-11 write fractional life-bar offsets
+    (``809.22|1``); the stock parser raises ``ValueError`` on every one of
+    them. slider is pinned, so replacing the private function once is stable.
+    """
+    raw = _consume_string(buffer)
+    return [(datetime.timedelta(milliseconds=float(o)), float(v))
+            for o, v in (p.split("|") for p in raw.split(",") if p)]
+
+
+_slider_replay._consume_life_bar_graph = _consume_life_bar_graph
 
 
 def load_replay(replay_path):
-    """Load an .osr replay without attaching a beatmap (caller sets .beatmap)."""
+    """Load an .osr replay without attaching a beatmap (caller sets .beatmap).
+
+    The one entry point for parsing a replay: it tolerates lazer's float
+    life-bar offsets (see ``_consume_life_bar_graph``).
+    """
     return slider.Replay.from_path(replay_path, retrieve_beatmap=False)
 
 

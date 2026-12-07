@@ -1,3 +1,18 @@
+## FIXED: lazer float life-bar offsets broke ingest; digest hid it (2026-12-07, claude)
+Every lazer replay from ~2026-11-16 on carries life-bar offsets like `809.22`; `slider==0.8.4`
+`replay._consume_life_bar_graph` did `int(offset)` and raised `ValueError`, so 190 of 193 replays
+(2026-11-16 → 12-07) failed and the index silently stopped at Nov 16.
+- `io/replay.py` replaces that private parser at import (`float(offset)`); `load_replay` is the one
+  loader, and `digest._replay_md5` / `pairing._pair_by_md5` now go through it. If a slider bump
+  ever lands, check the patch still applies (`tests/test_pairing_float_lifebar.py` will say).
+- Failed replays go to `out/digests/.failed` (`{path: "ErrClass: msg"}`) and are retried on every
+  ingest even though the watermark has passed them; deleted files drop off the list.
+- `ingest(limit=n)` now advances the watermark only over the files it looked at (it used to skip
+  the rest of the backlog the same way).
+- The digest's first line says `⚠ N replays failed to analyse (ValueError ×N)` when any did.
+Still open, low priority: `runs.replay_path` is NULL for ~3,580 of 3,804 rows, so nothing maps an
+index row back to its `.osr` (`replay_md5` is the header hash, not the file hash). The 190 were
+analysed by hand before the fix (tags are `find_replays.py` `suggested_tag`, not digest-style).
 
 ## Replay join: per-class miss rates (2026-11-28, claude)
 `scripts/replay_join.py` (run from the dir holding `out/`, `PYTHONPATH=src`): 3,060 NM/HD/NF runs, 735 maps,
