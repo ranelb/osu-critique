@@ -15,7 +15,7 @@
 ## Downloaded at runtime, never bundled in the wheel
 
 **BeatmapExporter** — https://github.com/kabiiQ/BeatmapExporter, MIT,
-version `v2.8.0`, by kabiiQ. It is the osu!lazer Realm reader that makes the
+version `v2.8.1`, by kabiiQ. It is the osu!lazer Realm reader that makes the
 opt-in `osu-critique export` possible; osu!lazer itself has no export interface
 and reading the Realm from Python was investigated and rejected
 (`docs/ROADMAP.md`, item 7a).

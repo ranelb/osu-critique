@@ -317,7 +317,11 @@ def test_an_export_failure_is_reported_not_fatal(tmp_path, monkeypatch):
                                          "tags": [], "watermark": 0.0})
     doc = digest.build(outdir=out, since="2026-10-28T00:00:00", write=False,
                        quiet=True)
-    assert "No replays to read: no BeatmapExporter found" in doc["markdown"]
+    assert "**No plays read**" in doc["markdown"]
+    assert "Export from osu! failed" in doc["markdown"]
+    assert "no BeatmapExporter found" in doc["markdown"]
+    assert "Nothing new" not in doc["markdown"]
+    assert "no new scores" not in doc["markdown"]
 
 
 def test_an_empty_window_says_why(tmp_path):

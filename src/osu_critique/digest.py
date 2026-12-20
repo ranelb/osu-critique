@@ -435,7 +435,7 @@ def build(outdir=None, since: str | None = None, ingest_first: bool = True,
                 print(f"  exported {export_stats.get('exported', 0)} new replays",
                       file=sys.stderr)
             else:
-                print(f"  ! export skipped: {export_stats.get('error')}",
+                print(f"  ! export failed: {export_stats.get('error')}",
                       file=sys.stderr)
 
     ingest_stats = {"candidates": 0, "analysed": 0, "known": 0, "failed": 0,
@@ -680,6 +680,15 @@ def pending(outdir=None) -> dict:
             "last": last}
 
 
+def export_error(doc: dict) -> str | None:
+    """The first line of what went wrong with this digest's export, if it did."""
+    exported = doc.get("export") or {}
+    if not exported or exported.get("ok"):
+        return None
+    lines = (exported.get("error") or "").splitlines()
+    return lines[0] if lines else f"exit code {exported.get('exit_code')}"
+
+
 def render(d: dict) -> str:
     lines = [f"# Digest — {d['generated'][:16].replace('T', ' ')}", ""]
     ingest = d.get("ingest") or {}
@@ -693,11 +702,17 @@ def render(d: dict) -> str:
         lines.append(f"**{d['n_runs']} new play{'' if d['n_runs'] == 1 else 's'} "
                      f"over {d['n_maps']} map{'' if d['n_maps'] == 1 else 's'}** "
                      f"since {_fmt(d['window_from'])}.")
+    elif export_error(d):
+        lines.append(f"**No plays read** since {_fmt(d['window_from'])}.")
     elif health:
         lines.append(f"No new play could be read since {_fmt(d['window_from'])}.")
     else:
         lines.append(f"**Nothing new** since {_fmt(d['window_from'])}.")
     exported = d.get("export") or {}
+    if export_error(d):
+        lines.append("")
+        lines.append(f"**⚠ Export from osu! failed**, so newer plays may be "
+                     f"missing: {export_error(d)}")
     if exported.get("exported"):
         lines.append(f"Exported {exported['exported']} replay"
                      f"{'' if exported['exported'] == 1 else 's'} from osu! first.")
@@ -713,11 +728,9 @@ def render(d: dict) -> str:
         elif rated.get("pp") or rated.get("stars"):
             lines.append(f"Rated {rated.get('pp', 0)} new plays (pp) and "
                          f"{rated.get('stars', 0)} new maps (stars).")
-    if not d["n_runs"] and not ingest.get("candidates"):
+    if not d["n_runs"] and not ingest.get("candidates") and not export_error(d):
         lines.append("")
-        if exported.get("error"):
-            lines.append(f"_No replays to read: {exported['error'].splitlines()[0]}_")
-        elif not d.get("export_enabled"):
+        if not d.get("export_enabled"):
             lines.append("_No new exported replays, and pulling them out of osu! is "
                          "off. Run `osu-critique export --run`, or set "
                          "`export.enabled: true` so every digest fetches them._")

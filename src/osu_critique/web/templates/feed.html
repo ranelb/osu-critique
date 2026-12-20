@@ -44,8 +44,8 @@
   <header class="digest-head">
     <span class="digest-date">{{ item.mtime | ts }}</span>
     {% if d %}
-      <h2>{{ d.n_runs }} play{{ '' if d.n_runs == 1 else 's' }}
-        over {{ d.n_maps }} map{{ '' if d.n_maps == 1 else 's' }}</h2>
+      <h2>{% if item.export_error and not d.n_runs %}export failed{% else %}{{ d.n_runs }} play{{ '' if d.n_runs == 1 else 's' }}
+        over {{ d.n_maps }} map{{ '' if d.n_maps == 1 else 's' }}{% endif %}</h2>
       <p>since {{ d.window_label }}
         {% if d.ingest and (d.ingest.analysed or d.ingest.failed) %}· {{ d.ingest.analysed or 0 }} replays ingested
         ({{ d.ingest.known or 0 }} already known{% if d.ingest.failed %}, {{ d.ingest.failed }} failed{% endif %})
@@ -62,6 +62,13 @@
     <span class="fineprint">The failed paths are in <code>digests/.failed</code>.</span></p>
   {% endif %}
 
+  {% if item.export_error %}
+  <section class="panel">
+    <p><b class="warn">Export from osu! failed</b>, so newer plays may be missing.</p>
+    <p class="fineprint">{{ item.export_error }}</p>
+  </section>
+  {% endif %}
+
   {% if not d %}
   <details class="panel legacy">
     <summary>read the text</summary>
@@ -69,11 +76,10 @@
   </details>
 
   {% elif not d.n_runs %}
+  {% if not item.export_error %}
   <section class="panel">
     <p class="muted">{% if item.health %}No play in this window could be read.{% else %}Nothing new in this window.{% endif %}</p>
-    {% if d.export and d.export.error %}
-    <p class="fineprint">No replays to read: {{ d.export.error.split('\n')[0] }}</p>
-    {% elif d.export_enabled %}
+    {% if d.export_enabled %}
     <p class="fineprint">osu! had no new scores to export since the last digest — nothing
       was played, or the game was not running when the export ran.</p>
     {% else %}
@@ -82,6 +88,7 @@
       them.</p>
     {% endif %}
   </section>
+  {% endif %}
 
   {% else %}
   <section class="statrow">
