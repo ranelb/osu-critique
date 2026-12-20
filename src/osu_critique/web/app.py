@@ -796,9 +796,11 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
     def feed(request: Request):
         items = digest.load_digests(out)
         # "0 plays over 0 maps" says nothing: count them, do not render them.
-        # A digest whose ingest lost replays is not empty, it is the news.
-        for i in items:
-            i["health"] = digest.health_line((i["data"] or {}).get("ingest"))
+        # A newest digest with replays still queued is not empty, it is the news.
+        # only the newest one can still be warning about something
+        for n, i in enumerate(items):
+            i["health"] = None if n else digest.live_health(
+                (i["data"] or {}).get("ingest"), out)
 
         def _empty(i):
             return i["data"] and not i["data"].get("n_runs") and not i["health"]

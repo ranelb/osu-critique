@@ -123,10 +123,6 @@ def test_health_line_names_the_count_the_kinds_and_the_retry():
     assert line.startswith("48 of 65 replays failed to analyse")
     assert "ValueError ×48" in line and "retried" in line
     assert digest.health_line({"failed": 0, "candidates": 3}) is None
-    # an older digest has no ``errors``: it predates the retry queue, so it
-    # must not promise a retry that will never happen
-    old = digest.health_line({"candidates": 65, "failed": 48})
-    assert "retried on the next" not in old and "not retried" in old
     assert digest.health_line(None) is None
 
 
@@ -141,6 +137,8 @@ def test_pending_counts_new_exports_and_the_retry_queue(tmp_path, monkeypatch):
     assert p["exported"] == 2 and p["failed"] == 2
     assert p["failed_kinds"] == ["OSError", "ValueError"]
     assert p["last"]["health"].startswith("48 of 65")
+    digest.failed_path(out).unlink()
+    assert digest.pending(out)["last"]["health"] is None
 
 
 def test_a_failing_digest_is_shown_in_the_feed_and_on_the_dashboard(tmp_path, monkeypatch):
@@ -153,6 +151,7 @@ def test_a_failing_digest_is_shown_in_the_feed_and_on_the_dashboard(tmp_path, mo
     out = corpus(tmp_path)
     write_digest(out, "2026-12-06_2000")                       # truly empty
     write_digest(out, "2026-12-07_2302", ingest=FAILED_INGEST)  # failed, 0 runs
+    digest.failed_path(out).write_text(json.dumps({"/a.osr": "ValueError: x"}))
     client = TestClient(create_app(outdir=out, index_on_boot=False))
     feed = client.get("/feed").text
     assert "48 of 65 replays failed to analyse" in feed
@@ -163,6 +162,30 @@ def test_a_failing_digest_is_shown_in_the_feed_and_on_the_dashboard(tmp_path, mo
     assert 'id="digest-health"' in home.text and "48 of 65" in home.text
     assert 'id="w-session"' in home.text
     assert home.text.index('id="w-session"') < home.text.index('id="w-recommend"')
+
+
+@pytest.mark.parametrize("ingest, queued, newer", [
+    (FAILED_INGEST, False, False),                 # recovered: queue is empty
+    ({"candidates": 65, "failed": 48}, True, False),   # predates the queue
+    (FAILED_INGEST, True, True),                   # a later digest replaced it
+])
+def test_a_stale_failure_warning_is_not_shown(tmp_path, monkeypatch,
+                                              ingest, queued, newer):
+    pytest.importorskip("fastapi", reason="web extra not installed")
+    from fastapi.testclient import TestClient
+    from osu_critique.web.app import create_app
+
+    monkeypatch.setattr(dashboard, "settings_path", lambda: tmp_path / "none.json")
+    monkeypatch.setattr(digest, "_export_mtimes", lambda: [])
+    out = corpus(tmp_path)
+    write_digest(out, "2026-12-07_2302", ingest=ingest)
+    if newer:
+        write_digest(out, "2026-12-19_1856", ingest={"failed": 0, "errors": {}})
+    if queued:
+        digest.failed_path(out).write_text(json.dumps({"/a.osr": "ValueError: x"}))
+    client = TestClient(create_app(outdir=out, index_on_boot=False))
+    assert "replays failed to analyse" not in client.get("/feed").text
+    assert 'id="digest-health"' not in client.get("/").text
 
 
 def test_digest_now_from_the_dashboard_returns_there(tmp_path, monkeypatch):

@@ -633,12 +633,19 @@ def health_line(ingest: dict | None) -> str | None:
                     sorted(errors.items(), key=lambda kv: (-kv[1], kv[0])))
     head = (f"{n} of {of} replays failed to analyse" if of
             else f"{n} replay{'' if n == 1 else 's'} failed to analyse")
-    # the error kinds and the retry queue arrived together: a digest without
-    # ``errors`` predates the queue, so its failures are not waiting anywhere
-    tail = ("; they are retried on the next digest" if "errors" in ingest
-            else "; this digest predates the retry queue, so they are not "
-                 "retried automatically")
-    return head + (f" ({why})" if why else "") + tail
+    return head + (f" ({why})" if why else "") + "; they are retried on the next digest"
+
+
+def live_health(ingest: dict | None, outdir) -> str | None:
+    """``health_line`` for the newest digest, only while it is still true.
+
+    The digest is a record; the warning on a page is about now. No warning once
+    the retry queue is empty, nor for a digest without ``errors``: it predates
+    the queue, so nothing says its failures are still outstanding.
+    """
+    if not ingest or "errors" not in ingest or not load_failed(outdir):
+        return None
+    return health_line(ingest)
 
 
 def pending(outdir=None) -> dict:
@@ -666,7 +673,7 @@ def pending(outdir=None) -> dict:
             if isinstance(doc, dict):
                 last = {"stem": path.stem, "generated": doc.get("generated"),
                         "ingest": doc.get("ingest") or {},
-                        "health": health_line(doc.get("ingest"))}
+                        "health": live_health(doc.get("ingest"), out)}
                 break
     return {"exported": exported, "failed": len(failed),
             "failed_kinds": sorted({v.split(":", 1)[0] for v in failed.values()}),
