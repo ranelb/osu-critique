@@ -312,3 +312,13 @@ def test_the_text_states_the_attempt_threshold_and_what_it_dropped(corpus):
     assert "maps played 2+ times in this selection" in built["text"]
     assert ("omitted: 1 run(s) on 1 map(s) with fewer than 2 attempt(s)"
             in built["text"])
+
+
+def test_the_map_cap_never_counts_below_zero(corpus, monkeypatch):
+    """OVERHAUL R3: the Ask page once said "-36 further maps"."""
+    out, conn = corpus
+    monkeypatch.setattr(scope, "MAP_TABLE_LIMIT", 100)
+    built = scope.build(conn, out, {"runs": [], "maps": [MAP_A, MAP_B],
+                                    "since": None, "until": None}, system="SYS")
+    assert "further maps" not in built["text"]
+    assert "-" + "1 further" not in built["text"]

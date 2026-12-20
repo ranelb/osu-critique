@@ -22,6 +22,7 @@ GROUPS = (
     ("numbers", "the numbers"),
     ("profile", "the profile"),
     ("recommend", "the recommendations"),
+    ("patterns", "pattern names"),
 )
 
 TERMS = (
@@ -30,10 +31,16 @@ TERMS = (
         "group": "numbers",
         "term": "accuracy",
         "short": "weighted hit quality: 300 = 100%, 100 = 1/3, 50 = 1/6, miss = 0",
-        "long": "The game's own weighted score over every object in the play. It "
-                "punishes a miss far more than a mistimed hit, which is why it is "
-                "quoted next to the miss rate and not instead of it.",
+        "long": "The classic (osu!stable) weighted score over every object in the "
+                "play. It punishes a miss far more than a mistimed hit, which is why "
+                "it is quoted next to the miss rate and not instead of it. osu!lazer "
+                "shows a different accuracy: it also weighs slider ticks and slider "
+                "ends, so the number here typically reads one or two points below the "
+                "game's results screen for a lazer play. Compare runs here with each "
+                "other, not with the in-game figure.",
         "how": ["read from the replay's recorded counts, not from our judgement",
+                "the stable formula for every play, lazer ones included, so all runs "
+                "share one scale",
                 "a failed play only counts the part that was played"],
         "doc": "../metrics.md",
     },
@@ -230,12 +237,43 @@ TERMS = (
         "group": "recommend",
         "term": "blacklist",
         "short": "maps or whole beatmapsets the recommender must never suggest",
-        "long": "Written to out/blacklist.json when you press the x on a card, "
-                "the map page or the listing. A difficulty or a whole set. "
-                "Unblocking is the same button in settings — a list you cannot undo "
-                "is a trap.",
+        "long": "Written to out/blacklist.json by \"never this map\" (or \"or its "
+                "set\") on a recommendation card, the map page's buttons, or the x "
+                "on a /maps card. A difficulty or a whole set. The dashboard offers "
+                "an undo right after; settings lists every entry with its own "
+                "unblock — a list you cannot undo is a trap.",
         "how": ["set entries match on the candidate's set id, including future imports"],
         "doc": "../recommend.md",
+    },
+    {
+        "id": "queue",
+        "group": "recommend",
+        "term": "play-next queue",
+        "short": "maps you picked to play, kept past the next rebuild",
+        "long": "\"+ queue\" on a recommendation or a map page appends the map to "
+                "out/queue.json. The top unplayed entry gets the play button. Once you "
+                "have played an entry it shows your best completed no-mod accuracy "
+                "since you queued it, against your best before: retry restarts that "
+                "clock, done takes it off.",
+        "how": ["at most 50 entries; a longer list is a backlog, not a plan",
+                "\"played\" = any play of the map after it was queued, fails included",
+                "the before/after accuracy ignores Relax, fails and mods"],
+        "doc": "../web.md",
+    },
+    {
+        "id": "weekly-goal",
+        "group": "profile",
+        "term": "weekly goal",
+        "short": "attempts this week, and how many of them were on your top weak spot",
+        "long": "Weeks run Monday to Sunday in local time. An attempt is any play "
+                "without Relax, fails included: the goal is about sitting down to "
+                "play. The weak-spot count is attempts on maps on the worse side of "
+                "your top weak spot's split, the same split the trend uses, so the "
+                "two can be read together: practice there, then watch the gap. Past "
+                "weeks are judged against today's goal.",
+        "how": ["set both numbers in settings; 0 switches a half off",
+                "a map the library scan has no features for counts as neither side"],
+        "doc": "../web.md",
     },
     {
         "id": "library-scan",
@@ -251,6 +289,67 @@ TERMS = (
         "how": ["~150 s cold on 5.6k maps, under a second when nothing changed",
                 "deleting the index loses it — rescan, the page says so"],
         "doc": "../library.md",
+    },
+    {
+        "id": "weakness-trend",
+        "group": "profile",
+        "term": "weak-spot trend",
+        "short": "per week: how many more misses you take on the worse half than the other half",
+        "long": "For each weak spot, every run of each week is put on its side of the "
+                "split (the same median the weakness was found at) and its "
+                "band-corrected miss rate is averaged per side. The trend is the gap "
+                "between the halves, week by week; a gap shrinking towards zero is the "
+                "weakness closing. Runs on the same map are not independent (a map "
+                "explains about 40 % of the variance), so the interval is built from "
+                "per-map averages, not per-run ones: it is wide on purpose.",
+        "how": ["gap = mean residual on the worse half − mean residual on the other",
+                "95 % interval from per-map means (each map counts once per week and side)",
+                "a week needs ≥3 maps on each side to get a number",
+                "the verdict compares the last 4 weeks with everything before them"],
+        "doc": "../recommend.md",
+    },
+    {
+        "id": "spacing-buckets",
+        "group": "patterns",
+        "term": "spacing buckets",
+        "short": "distance to the previous object in circle radii (r): close ≤2, spaced 2–4, jump 4–7, big jump >7",
+        "long": "The run report's pattern table groups objects by how far they sit "
+                "from the previous one, measured in circle radii so it reads the same "
+                "at every CS. It is a spacing cut only: \"spaced (2–4 r)\" was once "
+                "called \"stream\", which it is not; rhythm is not part of it.",
+        "how": ["close ≤2 r · spaced 2–4 r · jump 4–7 r · big jump >7 r",
+                "the first object has no previous one"],
+        "doc": "../metrics.md",
+    },
+    {
+        "id": "pattern-family",
+        "group": "patterns",
+        "term": "pattern family",
+        "short": "kind of object × gap to the previous one (osu! divisor) × spacing (close ≤2, spaced 2–4, far >4 r)",
+        "long": "A family names what one object asks of you: a circle or slider, "
+                "arriving a given divisor after the previous object (1/2, 1/4, or an "
+                "explicit beat count when off-grid), at a given distance. \"circles "
+                "at 1/2, far (>4 r)\" is the 1/2 jump. The run page's primary target "
+                "and the map page's attempt comparison are written in families.",
+        "how": ["divisor from the gap to the previous object's start",
+                "spacing: close ≤2 r · spaced 2–4 r · far >4 r (note: not the bucket cut)",
+                "a family is only reported with ≥10 objects"],
+        "doc": "../metrics.md",
+    },
+    {
+        "id": "map-classes",
+        "group": "patterns",
+        "term": "map classes",
+        "short": "the geometry vocabulary the profile measures in: shapes, walks, curves and legs",
+        "long": "The classes are what the recommender's curvy-path, polygon-walk and "
+                "wide-snap shares are counted from. A leg is the move from one object "
+                "to the next, classed by distance (overlapping <1 r, close 1–3 r, "
+                "medium 3–6 r, wide >6 r) and by how sharply it turns (flowing ≤45°, "
+                "angled 45–120°, snap >120°). Shapes and walks are repeated figures "
+                "(triangles, squares, stars); unlabelled is a valid, large answer.",
+        "how": ["one detector for plays and the library (metrics/classes.py)",
+                "the profile's shares are per-map: share of objects in the class"],
+        "doc": "../geometry.md",
     },
 )
 

@@ -9,7 +9,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ..index import get_beatmap, get_run, runs_for_map
+from .. import timeutil
+from ..index import get_beatmap, get_run, map_sr, runs_for_map
 
 #: cards per /maps page (the pager does the rest; 800 covers is a phone-killer)
 MAPS_PER_PAGE = 60
@@ -25,9 +26,8 @@ SORTS = {
 
 
 def _fmt_when(iso):
-    if not iso:
-        return "—"
-    return iso[:16].replace("T", " ")
+    """A ``played_at`` (naive UTC) in local time."""
+    return timeutil.play_label(iso) or "—"
 
 
 def _row_dict(row) -> dict:
@@ -60,11 +60,19 @@ def _misses(counts_json):
 # ------------------------------------------------------------------- list ----
 
 def list_maps(conn, q=None, sort="recent", status=None, trust_only=False,
-              limit=MAPS_PER_PAGE, offset=0) -> dict:
-    """One card per beatmap, aggregated over its (de-duplicated) attempts."""
+              limit=MAPS_PER_PAGE, offset=0, player=None) -> dict:
+    """One card per beatmap, aggregated over its canonical plays.
+
+    ``player`` (the pinned one) restricts every figure to that player. Best and
+    average are over completed non-Relax plays; Relax has its own best. The SR
+    is the map's NM SR, never a DT play's.
+    """
     order_sql, order_label = SORTS.get(sort, SORTS["recent"])
     where = ["r.beatmap_md5 <> ''"]
     args = []
+    if player is not None:
+        where.append("r.player = ?")
+        args.append(player)
     if q:
         needle = f"%{q.strip()}%"
         where.append("(b.title LIKE ? OR b.artist LIKE ? OR b.title_unicode LIKE ? "
@@ -78,37 +86,76 @@ def list_maps(conn, q=None, sort="recent", status=None, trust_only=False,
 
     latest = ("(SELECT r2.rank_status FROM runs r2 WHERE r2.beatmap_md5 = r.beatmap_md5 "
               " ORDER BY r2.played_at DESC, r2.mtime DESC LIMIT 1)")
+    normal = "COALESCE(r.is_relax, 0) = 0 AND COALESCE(r.failed, 0) = 0"
+    relax = "COALESCE(r.is_relax, 0) = 1 AND COALESCE(r.failed, 0) = 0"
     sql = f"""
         SELECT r.beatmap_md5 AS md5,
                b.title, b.title_unicode, b.artist, b.artist_unicode, b.version,
                b.creator, b.set_id, b.metadata_missing,
-               COUNT(DISTINCT r.run_id) AS attempts,
-               MAX(r.accuracy) AS best_acc,
-               AVG(r.accuracy) AS avg_acc,
+               COUNT(*) AS attempts,
+               MAX(CASE WHEN {normal} THEN r.accuracy END) AS best_acc,
+               AVG(CASE WHEN {normal} THEN r.accuracy END) AS avg_acc,
+               MAX(CASE WHEN {relax} THEN r.accuracy END) AS relax_best_acc,
                MAX(r.played_at) AS last_played,
-               MAX(r.pp) AS best_pp,
-               MAX(r.sr) AS sr,
+               MAX(CASE WHEN {normal} THEN r.pp END) AS best_pp,
+               COALESCE(lb.sr, MAX(CASE WHEN r.mod_family = 'NM' THEN r.sr END)) AS sr,
                {latest} AS rank_status,
                (SELECT MAX(r3.map_name) FROM runs r3
                  WHERE r3.beatmap_md5 = r.beatmap_md5) AS map_name
-        FROM runs r LEFT JOIN beatmaps b ON b.beatmap_md5 = r.beatmap_md5
+        FROM plays r LEFT JOIN beatmaps b ON b.beatmap_md5 = r.beatmap_md5
+             LEFT JOIN library_beatmaps lb ON lb.beatmap_md5 = r.beatmap_md5
         WHERE {' AND '.join(where)}
         GROUP BY r.beatmap_md5
-        ORDER BY {order_sql}
+        ORDER BY {order_sql}, md5
         LIMIT ? OFFSET ?
     """
     rows = [_row_dict(r) for r in conn.execute(sql, (*args, limit, offset))]
     total = conn.execute(
-        f"SELECT COUNT(DISTINCT r.beatmap_md5) FROM runs r "
+        f"SELECT COUNT(DISTINCT r.beatmap_md5) FROM plays r "
         f"LEFT JOIN beatmaps b ON b.beatmap_md5 = r.beatmap_md5 "
         f"WHERE {' AND '.join(where)}", args).fetchone()[0]
     for row in rows:
         row["title_display"] = _title(row)
         row["acc_pct"] = (row["best_acc"] or 0) * 100 if row["best_acc"] is not None else None
+        row["relax_pct"] = (100 * row["relax_best_acc"]
+                            if row["relax_best_acc"] is not None else None)
         row["last"] = _fmt_when(row["last_played"])
+    _attach_first_last(conn, rows, player)
     return {"maps": rows, "total": total, "limit": limit, "offset": offset,
             "has_next": offset + len(rows) < total,
             "sort": sort if sort in SORTS else "recent", "sort_label": order_label}
+
+
+def _attach_first_last(conn, rows, player) -> None:
+    """Each card's latest completed non-Relax accuracy and the change since the first.
+
+    ``last_acc_pct`` is the newest such play; ``delta_pp`` (latest minus first, in
+    percentage points) only when there are at least two of them.
+    """
+    md5s = [r["md5"] for r in rows]
+    for r in rows:
+        r["last_acc_pct"] = r["delta_pp"] = None
+        r["n_scored"] = 0
+    if not md5s:
+        return
+    sql = ("SELECT beatmap_md5, accuracy FROM plays WHERE accuracy IS NOT NULL "
+           "AND COALESCE(is_relax, 0) = 0 AND COALESCE(failed, 0) = 0 "
+           f"AND beatmap_md5 IN ({','.join('?' * len(md5s))})")
+    args = list(md5s)
+    if player is not None:
+        sql += " AND player = ?"
+        args.append(player)
+    sql += " ORDER BY played_at, run_id"
+    seq: dict[str, list] = {}
+    for md5, acc in conn.execute(sql, args):
+        seq.setdefault(md5, []).append(acc)
+    for r in rows:
+        accs = seq.get(r["md5"]) or []
+        r["n_scored"] = len(accs)
+        if accs:
+            r["last_acc_pct"] = 100 * accs[-1]
+        if len(accs) >= 2:
+            r["delta_pp"] = 100 * (accs[-1] - accs[0])
 
 
 def _title(row) -> str:
@@ -122,21 +169,32 @@ def _title(row) -> str:
 
 # -------------------------------------------------------------------- map ----
 
-def map_page(conn, md5: str, sort: str = "played_at") -> dict | None:
+def map_page(conn, md5: str, sort: str = "played_at",
+             player: str | None = None) -> dict | None:
+    """One map: the (pinned) player's attempts, best over completed non-Relax
+    plays, the Relax best apart, and the map's NM SR."""
     bm_row = get_beatmap(conn, md5)
     attempts = [_decorate_run(_row_dict(r))
-                for r in runs_for_map(conn, md5, order=sort)]
-    if not attempts and bm_row is None:
+                for r in runs_for_map(conn, md5, order=sort, player=player)]
+    others = 0
+    if player is not None:
+        others = conn.execute("SELECT COUNT(*) FROM plays WHERE beatmap_md5 = ? "
+                              "AND player IS NOT ?", (md5, player)).fetchone()[0]
+    if not attempts and bm_row is None and not others:
         return None
     beatmap = _row_dict(bm_row) if bm_row is not None else {
         "beatmap_md5": md5, "title": None, "artist": None, "version": None,
         "creator": None, "set_id": None, "metadata_missing": 1,
         "background": None, "beatmap_id": None, "mode": None, "map_path": None,
     }
-    best = max((a for a in attempts if a.get("accuracy") is not None),
-               key=lambda a: a["accuracy"], default=None)
-    accs = [a["accuracy"] for a in attempts if a.get("accuracy") is not None]
-    sr = next((a["sr"] for a in attempts if a.get("sr") is not None), None)
+    normal = [a for a in attempts if a.get("accuracy") is not None
+              and not a.get("is_relax") and not a.get("failed")]
+    relax = [a for a in attempts if a.get("accuracy") is not None
+             and a.get("is_relax") and not a.get("failed")]
+    best = max(normal, key=lambda a: a["accuracy"], default=None)
+    relax_best = max(relax, key=lambda a: a["accuracy"], default=None)
+    accs = [a["accuracy"] for a in normal]
+    sr = map_sr(conn, md5)
     status = attempts[0]["rank_status"] if attempts else None
     page = {
         "beatmap": beatmap,
@@ -144,6 +202,8 @@ def map_page(conn, md5: str, sort: str = "played_at") -> dict | None:
         "attempts": attempts,
         "n_attempts": len(attempts),
         "best": best,
+        "relax_best": relax_best,
+        "other_players": others,
         "avg_acc": sum(accs) / len(accs) if accs else None,
         "sr": sr,
         "status": status,
@@ -155,7 +215,48 @@ def map_page(conn, md5: str, sort: str = "played_at") -> dict | None:
     }
     if len(attempts) >= 2:
         page["cross_attempt"] = _cross_attempt(attempts)
+    page["progress"] = progress_plot(normal)
     return page
+
+
+def progress_plot(normal: list, w: int = 640, h: int = 180) -> dict | None:
+    """Accuracy per completed non-Relax attempt, oldest first, as SVG coordinates.
+
+    ``None`` below two attempts. The y range is padded to whole percent so the
+    axis labels are round; the best attempt is flagged. ``first``/``latest``/
+    ``delta_pp`` give the first→latest change in percentage points.
+    """
+    import math
+
+    seq = sorted(normal, key=lambda a: (a.get("played_at") or "", a.get("run_id") or ""))
+    if len(seq) < 2:
+        return None
+    accs = [100 * a["accuracy"] for a in seq]
+    lo, hi = math.floor(min(accs)), math.ceil(max(accs))
+    if hi - lo < 2:
+        lo, hi = hi - 2, hi
+    pad_l, pad_r, pad_t, pad_b = 44, 10, 10, 22
+    iw, ih = w - pad_l - pad_r, h - pad_t - pad_b
+    n = len(seq)
+    best_i = max(range(n), key=lambda i: accs[i])
+
+    def x(i):
+        return pad_l + (iw * i / (n - 1))
+
+    def y(v):
+        return pad_t + ih * (hi - v) / (hi - lo)
+
+    points = [{"x": round(x(i), 1), "y": round(y(v), 1), "acc": v,
+               "run_id": seq[i].get("run_id"), "when": seq[i].get("when"),
+               "best": i == best_i, "mods": seq[i].get("mod_string")}
+              for i, v in enumerate(accs)]
+    step = max(1, (hi - lo) // 4)
+    ticks = [{"y": round(y(v), 1), "label": f"{v}%"} for v in range(lo, hi + 1, step)]
+    return {"w": w, "h": h, "pad_l": pad_l, "pad_r": pad_r, "pad_t": pad_t,
+            "bottom": h - pad_b, "points": points, "ticks": ticks,
+            "path": " ".join(f"{p['x']},{p['y']}" for p in points),
+            "first": accs[0], "latest": accs[-1],
+            "delta_pp": accs[-1] - accs[0], "n": n}
 
 
 def _cross_attempt(attempts: list[dict]) -> dict | None:
@@ -258,21 +359,57 @@ def run_page(conn, run_id: str) -> dict | None:
 
 #: One rail entry per block a reader might want to jump to. The counts are what
 #: the block holds, never a metric that is already on the cards above.
+def _ordinal(n: int) -> str:
+    if 10 <= n % 100 <= 20:
+        return f"{n}th"
+    return f"{n}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th') }"
+
+
+def run_neighbours(conn, run: dict) -> dict:
+    """The same player's previous and next run (by time), and this run's place
+    among their completed non-Relax plays of this map, by accuracy."""
+    out = {"prev": None, "next": None, "rank": None, "of": 0, "rank_label": None}
+    player, when, rid = run.get("player"), run.get("played_at"), run.get("run_id")
+    if when is not None:
+        for key, cmp, order in (("prev", "<", "DESC"), ("next", ">", "ASC")):
+            row = conn.execute(
+                f"SELECT run_id, map_name FROM plays WHERE player IS ? AND "
+                f"(played_at {cmp} ? OR (played_at = ? AND run_id {cmp} ?)) "
+                f"ORDER BY played_at {order}, run_id {order} LIMIT 1",
+                (player, when, when, rid)).fetchone()
+            if row:
+                out[key] = {"run_id": row[0], "map": row[1]}
+    md5 = run.get("beatmap_md5")
+    if md5:
+        accs = conn.execute(
+            "SELECT run_id, accuracy FROM plays WHERE beatmap_md5 = ? AND player IS ? "
+            "AND accuracy IS NOT NULL AND COALESCE(is_relax, 0) = 0 "
+            "AND COALESCE(failed, 0) = 0 ORDER BY accuracy DESC, played_at",
+            (md5, player)).fetchall()
+        out["of"] = len(accs)
+        ids = [r[0] for r in accs]
+        if rid in ids and len(ids) > 1:
+            out["rank"] = ids.index(rid) + 1
+            out["rank_label"] = ("best" if out["rank"] == 1
+                                 else f"{_ordinal(out['rank'])} best")
+    return out
+
+
 def run_toc(page: dict) -> list:
     notes = page.get("notes") or {}
     entries = [{"id": "stats", "label": "summary"}]
     if page.get("target"):
-        entries.append({"id": "target", "label": "work on"})
-    entries.append({"id": "chart", "label": "chart"})
+        entries.append({"id": "target", "label": "what to work on"})
+    entries.append({"id": "chart", "label": "hit error"})
     if page.get("boards", {}).get("misses"):
-        entries.append({"id": "boards", "label": "boards",
+        entries.append({"id": "boards", "label": "near-misses",
                         "count": len(page["boards"]["misses"])})
     if page.get("objects_available"):
-        entries.append({"id": "objects", "label": "objects",
+        entries.append({"id": "objects", "label": "every note",
                         "count": page.get("n_interesting") or 0})
-    entries.append({"id": "critique", "label": "llm"})
+    entries.append({"id": "critique", "label": "ask a model"})
     if page.get("n_report_sections"):
-        entries.append({"id": "report", "label": "report",
+        entries.append({"id": "report", "label": "full text report",
                         "count": page["n_report_sections"]})
     n_notes = len(notes.get("map") or []) + len(notes.get("run") or [])
     entries.append({"id": "annotations", "label": "notes", "count": n_notes})
@@ -281,7 +418,8 @@ def run_toc(page: dict) -> list:
 
 def map_toc(page: dict) -> list:
     notes = page.get("notes") or {}
-    entries = [{"id": "attempts", "label": "attempts",
+    entries = [{"id": "progress", "label": "progress"}] if page.get("progress") else []
+    entries += [{"id": "attempts", "label": "attempts",
                 "count": page.get("n_attempts") or 0}]
     if page.get("cross_attempt"):
         entries.append({"id": "cross", "label": "cross-attempt"})
@@ -309,27 +447,27 @@ def critique_candidates(conn, picked_runs: set, picked_maps: set, query: str = "
         return f" AND run_id NOT IN ({','.join('?' * len(values))})", tuple(values)
 
     clause, args = not_in(sorted(picked_runs))
-    # A duplicate export of the same replay is two rows (different json_path)
-    # but one run id: group, or the picker offers the same play twice and paging
-    # spends offsets on it.
+    # ``plays`` has one row per run id, so a duplicate export of a replay is
+    # offered once and paging never spends offsets on it.
     runs = [dict(row) for row in conn.execute(
-        "SELECT run_id, beatmap_md5, MAX(map_name) AS map_name, "
-        "MAX(played_at) AS played_at, MAX(mod_string) AS mod_string, "
-        "MAX(accuracy) AS accuracy FROM runs WHERE map_name LIKE ?" + clause +
-        " GROUP BY run_id ORDER BY played_at DESC, run_id LIMIT ? OFFSET ?",
+        "SELECT run_id, beatmap_md5, map_name, played_at, mod_string, accuracy "
+        "FROM plays WHERE map_name LIKE ?" + clause +
+        " ORDER BY played_at DESC, run_id LIMIT ? OFFSET ?",
         (like, *args, limit + 1, max(0, runs_offset)))]
     runs_more = len(runs) > limit
     runs = runs[:limit]
     for doc in runs:
-        doc["when"] = (doc.get("played_at") or "")[:16].replace("T", " ")
+        doc["when"] = timeutil.play_label(doc.get("played_at"))
 
     clause, args = (f" AND beatmap_md5 NOT IN ({','.join('?' * len(picked_maps))})",
                     tuple(sorted(picked_maps))) if picked_maps else ("", ())
     having = " HAVING COUNT(*) >= ?" if min_attempts and min_attempts >= 2 else ""
     having_args = (min_attempts,) if having else ()
     maps = [dict(row) for row in conn.execute(
-        "SELECT beatmap_md5 AS md5, COUNT(*) AS plays, MAX(accuracy) AS best, "
-        "MAX(played_at) AS last, MAX(map_name) AS name FROM runs "
+        "SELECT beatmap_md5 AS md5, COUNT(*) AS plays, "
+        "MAX(CASE WHEN COALESCE(is_relax, 0) = 0 AND COALESCE(failed, 0) = 0 "
+        "THEN accuracy END) AS best, "
+        "MAX(played_at) AS last, MAX(map_name) AS name FROM plays "
         "WHERE beatmap_md5 != '' AND map_name LIKE ?" + clause +
         " GROUP BY beatmap_md5" + having +
         " ORDER BY plays DESC, last DESC, md5 LIMIT ? OFFSET ?",
@@ -337,7 +475,7 @@ def critique_candidates(conn, picked_runs: set, picked_maps: set, query: str = "
     maps_more = len(maps) > limit
     maps = maps[:limit]
     for doc in maps:
-        doc["when"] = (doc.get("last") or "")[:10]
+        doc["when"] = timeutil.play_label(doc.get("last"), with_time=False)
 
     return {"runs": runs, "maps": maps,
             "runs_more": runs_more, "maps_more": maps_more}
@@ -355,7 +493,7 @@ def answers(conn, limit: int = 50) -> list[dict]:
     out = []
     for row in rows:
         doc = dict(row)
-        doc["span"] = " → ".join(x[:10].replace("T", " ")
+        doc["span"] = " → ".join(timeutil.play_label(x, with_time=False)
                                  for x in (doc.get("first_played"),
                                            doc.get("last_played")) if x)
         out.append(doc)

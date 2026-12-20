@@ -31,7 +31,7 @@ osu-critique export --run --prune-player TestPlayer
 Why this exists: osu!lazer exposes no export interface — no CLI, no IPC — and
 its Realm database needs the .NET SDK. Reading it from Python was investigated
 and rejected (`docs/ROADMAP.md`, item 7a). BeatmapExporter (MIT, pinned
-`v2.8.0`) is the reader; this module drives its menu, which is text-driven
+`v2.8.1`) is the reader; this module drives its menu, which is text-driven
 (`status …` / `reset`), so it is a documented interface rather than screen
 scraping.
 
@@ -62,6 +62,14 @@ Type=oneshot
 ExecStart=%h/.local/bin/osu-critique export --run
 Environment=OSU_EXPORT_ENABLED=1
 ```
+
+**A failed export is reported as one.** The exporter exits 0 even when it cannot
+open the database, so a run counts only if it printed its summary line (and did
+not fail on every replay). Otherwise `export --run` exits non-zero, and the
+digest and `/feed` say the export failed, with the reason, instead of "no new
+scores". The usual cause is an osu!lazer update that moved the database to a
+newer schema than the pinned exporter reads: update osu-critique, then
+`osu-critique export --install`.
 
 ## Digest
 

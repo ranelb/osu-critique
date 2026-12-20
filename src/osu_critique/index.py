@@ -27,6 +27,7 @@ import os
 import sqlite3
 import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -255,6 +256,52 @@ CREATE INDEX IF NOT EXISTS library_by_sr   ON library_beatmaps (sr);
 CREATE INDEX IF NOT EXISTS library_by_path ON library_beatmaps (map_path);
 """
 
+# The canonical play view. ``runs`` has one row per artifact, and the same
+# replay saved under two tags is two rows with one run_id: every aggregate
+# (counts, best, means, "played after") reads ``plays`` instead, which keeps
+# the artifact ``get_run`` would return. ``mod_family`` is the rate + size
+# pair that makes two plays comparable (HD/NF/FL do not change the map; NC is
+# DT). Recreated on every write connect, so changing it needs no schema bump;
+# ``open_readonly`` adds a TEMP copy when an older index lacks it.
+PLAYS_VIEW = """
+CREATE {temp} VIEW {exists} plays AS
+SELECT r.*,
+       COALESCE(NULLIF(
+         (CASE WHEN json_extract(r.mods_json, '$.DT') THEN 'DT'
+               WHEN json_extract(r.mods_json, '$.HT') THEN 'HT' ELSE '' END) ||
+         (CASE WHEN json_extract(r.mods_json, '$.HR') THEN 'HR'
+               WHEN json_extract(r.mods_json, '$.EZ') THEN 'EZ' ELSE '' END),
+         ''), 'NM') AS mod_family
+FROM runs r
+WHERE r.json_path = (SELECT r2.json_path FROM runs r2 WHERE r2.run_id = r.run_id
+                     ORDER BY r2.mtime DESC, r2.json_path LIMIT 1)
+"""
+
+
+def comparable(player: str | None = None, mod_family: str | None = "NM",
+               relax: bool | None = False, failed: bool | None = False,
+               alias: str = "") -> tuple[str, list]:
+    """``(" AND …", args)`` restricting ``plays`` rows to one comparable set.
+
+    The defaults are the set a "best" or a mean is allowed to mix: one
+    player, no rate or size mod, no Relax/AP, completed plays. Pass ``None``
+    to drop a restriction. ``alias`` prefixes the columns (``"p."``).
+    """
+    sql, args = "", []
+    if player is not None:
+        sql += f" AND {alias}player = ?"
+        args.append(player)
+    if mod_family is not None:
+        sql += f" AND {alias}mod_family = ?"
+        args.append(mod_family)
+    if relax is not None:
+        sql += f" AND COALESCE({alias}is_relax, 0) = ?"
+        args.append(1 if relax else 0)
+    if failed is not None:
+        sql += f" AND COALESCE({alias}failed, 0) = ?"
+        args.append(1 if failed else 0)
+    return sql, args
+
 
 # ------------------------------------------------------------------ helpers --
 
@@ -283,6 +330,8 @@ def connect(path) -> sqlite3.Connection:
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    conn.executescript("DROP VIEW IF EXISTS plays;"
+                       + PLAYS_VIEW.format(temp="", exists=""))
     row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
     if row is None:
         conn.execute("INSERT INTO meta (key, value) VALUES ('schema_version', ?)",
@@ -415,10 +464,19 @@ def load_joins(outdir) -> dict:
     }
 
 
+def sr_key(mod_string) -> str:
+    """The ``stars_by_md5.json`` key for a play: the cache writer's own
+    canonical SR-mod list (``DT``, ``DT,HR`` …), ``NM`` when none."""
+    from .metrics.difficulty import effective_sr_mods
+    return effective_sr_mods(mod_string) or "NM"
+
+
 def _join_values(row: dict, joins: dict, beatmap_id) -> dict:
     md5 = row["beatmap_md5"]
     per_mod = joins["stars"].get(md5) or {}
-    sr = per_mod.get(row["mod_string"]) or per_mod.get("NM")
+    # the cache is keyed by the SR-changing mods only (NM, DT, HR, …): DT+HD
+    # must find "DT", and a missing mod key is NULL, never the NM value
+    sr = per_mod.get(sr_key(row.get("mod_string")))
     pp_entry = joins["pp"].get(row["replay_md5"] or "") or {}
     status_entry = joins["status"].get(str(beatmap_id)) if beatmap_id else None
     return {
@@ -543,7 +601,6 @@ def _upsert_beatmap(conn, beatmap_md5: str, map_path=None, resolver=None,
 
 # --------------------------------------------------------------- upserting --
 
-_RUN_COLUMNS = None  # replaced by _run_columns(conn): the schema is the list
 
 
 def _run_columns(conn) -> list[str]:
@@ -840,7 +897,34 @@ def open_readonly(outdir=None) -> sqlite3.Connection | None:
         return None
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
+    _ensure_plays_view(conn)
     return conn
+
+
+@contextmanager
+def readonly(outdir=None):
+    """``open_readonly`` that closes itself: yields the handle, or None when
+    there is no index yet (the caller decides what an empty corpus shows)."""
+    conn = open_readonly(outdir)
+    try:
+        yield conn
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _ensure_plays_view(conn) -> None:
+    """A read-only handle on an index no write connect has touched since the
+    view existed: add it as TEMP (in memory, the file is not written)."""
+    try:
+        have = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'view' "
+                            "AND name = 'plays'").fetchone()
+        runs = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                            "AND name = 'runs'").fetchone()
+        if have is None and runs is not None:
+            conn.execute(PLAYS_VIEW.format(temp="TEMP", exists="IF NOT EXISTS"))
+    except sqlite3.DatabaseError:
+        pass
 
 
 def get_run(conn, run_id: str):
@@ -851,26 +935,38 @@ def get_run(conn, run_id: str):
 
 
 def runs_for_map(conn, beatmap_md5: str, order: str = "played_at",
-                 dedupe: bool = True) -> list:
+                 dedupe: bool = True, player: str | None = None) -> list:
     """Every attempt at a map, newest first by the requested column.
 
-    ``dedupe`` keeps the newest artifact per run id: re-exporting a play must
-    not make it look like you played the map twice.
+    ``dedupe`` reads the ``plays`` view, one artifact per run id: re-exporting
+    a play must not make it look like you played the map twice. ``player``
+    keeps one player's attempts.
     """
     if order not in ("played_at", "accuracy", "ur"):
         order = "played_at"
-    rows = conn.execute(
-        f"SELECT * FROM runs WHERE beatmap_md5 = ? "
-        f"ORDER BY {order} DESC, mtime DESC", (beatmap_md5,)).fetchall()
-    if not dedupe:
-        return rows
-    seen, out = set(), []
-    for row in rows:
-        if row["run_id"] in seen:
-            continue
-        seen.add(row["run_id"])
-        out.append(row)
-    return out
+    table = "plays" if dedupe else "runs"
+    sql = f"SELECT * FROM {table} WHERE beatmap_md5 = ?"
+    args: list = [beatmap_md5]
+    if player is not None:
+        sql += " AND player = ?"
+        args.append(player)
+    return conn.execute(sql + f" ORDER BY {order} DESC, mtime DESC, json_path",
+                        args).fetchall()
+
+
+def map_sr(conn, beatmap_md5: str) -> float | None:
+    """The map's own (NM) star rating: the library scan, else an NM play's
+    cached SR. A play's ``sr`` is mod-adjusted and never the map's."""
+    try:
+        row = conn.execute("SELECT sr FROM library_beatmaps WHERE beatmap_md5 = ?",
+                           (beatmap_md5,)).fetchone()
+    except sqlite3.OperationalError:          # an index from before the library
+        row = None
+    if row is not None and row["sr"] is not None:
+        return row["sr"]
+    row = conn.execute("SELECT MAX(sr) AS sr FROM plays WHERE beatmap_md5 = ? "
+                       "AND mod_family = 'NM'", (beatmap_md5,)).fetchone()
+    return row["sr"] if row is not None else None
 
 
 def get_beatmap(conn, beatmap_md5: str):

@@ -26,6 +26,7 @@ import re
 from pathlib import Path
 
 from . import blacklist, recommend, tags
+from .fsutil import write_json_atomic
 
 #: first-class ``library_beatmaps`` columns a ``stat`` leaf (and a sort) may name
 STATS = (
@@ -121,12 +122,8 @@ def save_collection(outdir, cid: str, name: str, flt, sort=None, *,
     if path.exists() and not overwrite:
         raise FilterError(f"a saved filter with the id {cid!r} exists; pick "
                           "another file id")
-    path.parent.mkdir(parents=True, exist_ok=True)
     doc = {"name": name, "sort": sort or DEFAULT_SORT, "filter": flt}
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n",
-                   encoding="utf-8")
-    tmp.replace(path)
+    write_json_atomic(path, doc, ensure_ascii=False)
     return path
 
 
@@ -397,7 +394,7 @@ def compile_query(flt, *, comfort=None, player=None, blocked_maps=(),
     # the CTEs come first in the text, so their parameters do too
     ctes = []
     ctes.append("play_facts(md5, attempts, relax_attempts) AS (SELECT beatmap_md5, "
-                f"COUNT(*), COALESCE(SUM(is_relax), 0) FROM runs WHERE player = "
+                f"COUNT(*), COALESCE(SUM(is_relax), 0) FROM plays WHERE player = "
                 f"{c.p(player)} GROUP BY beatmap_md5)")
     if blocked_maps:
         ctes.append("bm(md5) AS (VALUES " + ",".join(f"({c.p(m)})"

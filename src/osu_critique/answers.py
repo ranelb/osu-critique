@@ -22,6 +22,7 @@ from pathlib import Path
 
 from .critiques import _safe  # one filename rule for authored sidecars
 from .critiques import prompt_hash
+from .fsutil import write_json_atomic
 
 SCHEMA_VERSION = 1
 MAX_BODY = 200_000
@@ -42,32 +43,6 @@ def path_for(outdir, digest: str) -> Path:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def migrate_legacy(outdir) -> int:
-    """Move ``out/critiques/scope/*.json`` into ``out/answers/``. Returns the count.
-
-    Moving a file is not rewriting it: the body, the hashes and the selection stay
-    byte-identical, only the folder changes. Failures are ignored — a read-only
-    corpus must still serve its answers.
-    """
-    source = legacy_dir(outdir)
-    if not source.is_dir():
-        return 0
-    target = answers_dir(outdir)
-    moved = 0
-    for path in source.glob("*.json"):
-        try:
-            target.mkdir(parents=True, exist_ok=True)
-            os.replace(path, target / path.name)
-            moved += 1
-        except OSError:
-            continue
-    try:
-        source.rmdir()          # only succeeds when empty, which is the point
-    except OSError:
-        pass
-    return moved
 
 
 def build(*, digest: str, text: str, selection: dict, system: str, model: str,
@@ -96,11 +71,7 @@ def build(*, digest: str, text: str, selection: dict, system: str, model: str,
 
 def save(outdir, doc: dict) -> Path:
     path = path_for(outdir, doc["hash"])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    with open(tmp, "w") as fh:
-        json.dump(doc, fh, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    write_json_atomic(path, doc, indent=1, ensure_ascii=False)
     return path
 
 

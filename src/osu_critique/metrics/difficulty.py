@@ -24,6 +24,8 @@ from __future__ import annotations
 import json
 import os
 
+from ..fsutil import write_json_atomic
+
 # mods that change star rating; canonicalised to the rankable family
 SR_MODS = {"DT": "DT", "NC": "DT", "HT": "HT", "DC": "HT", "HR": "HR"}
 # mods rosu-pp will accept as ranked (RX/AP stripped)
@@ -240,3 +242,28 @@ def build_pp(rows, index, cache=None, player=None, log=print):
     if skipped:
         log(f"pp: {skipped} plays skipped")
     return cache
+
+
+def refresh(outdir, rows, paths=None, log=print) -> dict:
+    """Bring ``stars_by_md5.json`` and ``pp_by_replay.json`` up to date for
+    ``rows`` (metrics dicts), so a freshly ingested play never waits for a
+    manual ``osu-critique stars``/``pp``.
+
+    ``paths`` (``{beatmap_md5: .osu path}``) is what the caller already knows
+    (ingest pairs every replay with its map); the cached lazer index fills the
+    rest and is never rebuilt here. Returns ``{"stars": n_new, "pp": n_new}``.
+    """
+    outdir = str(outdir)
+    index = dict(_load_json(os.path.join(outdir, "lazer_md5_index.json")))
+    index.update({k: str(v) for k, v in (paths or {}).items() if k and v})
+    done = {}
+    for kind, name, build in (("stars", "stars_by_md5.json", build_stars),
+                              ("pp", "pp_by_replay.json", build_pp)):
+        path = os.path.join(outdir, name)
+        cache = _load_json(path)
+        before = len(cache)
+        cache = build(rows, index, dict(cache), log=log)
+        done[kind] = len(cache) - before
+        if done[kind]:
+            write_json_atomic(path, cache, indent=None)
+    return done

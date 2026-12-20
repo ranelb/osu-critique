@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import collections
 
+from .. import timeutil
+
 MIN_ATTEMPT_N = 10          # a rate is only compared from this many objects
 STABLE_FACTOR = 1.5         # "clearly worse than the play" = this much worse
 VOLATILE_PTS = 10.0         # points a rate must move to be called volatile
@@ -82,14 +84,6 @@ def _rate(m, family):
     for f in (m.get("profile") or {}).get("composition", []) or []:
         if f.get("family") == family:
             return f
-    return None
-
-
-def _shape_rate(m, cls):
-    for c in (((m.get("autopsy") or {}).get("shapes") or {}).get("classes")
-              or []):
-        if c.get("class") == cls:
-            return c
     return None
 
 
@@ -242,7 +236,7 @@ def describe(block, only_repeated=True):
             continue
         lines.append(f"  {mp['map']}  ({mp['n_attempts']} attempts)")
         for a in mp["attempts"]:
-            when = (a["played_at"] or "")[:16].replace("T", " ")
+            when = timeutil.play_label(a["played_at"])
             dup = f"  (+{len(a['duplicates'])} duplicate export)" if a["duplicates"] else ""
             lines.append(f"    {when:16s} {a['tag'] or '-':14s} acc "
                          f"{(a['accuracy'] or 0) * 100:5.1f}%  n={a['n_objects']}"

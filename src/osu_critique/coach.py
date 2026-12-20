@@ -483,17 +483,6 @@ def build_multi_user_message(rows, profile=None, notes=None):
     return "\n\n".join(parts)
 
 
-def prepare_critique(metrics, outdir, baseline=None, profile=None,
-                     prompt_file=None):
-    """``(system, user, notes)`` for one run's critique — no network, no keys."""
-    from .annotations import for_metrics
-
-    system = load_system_prompt(prompt_file)
-    notes = for_metrics(metrics, outdir)
-    user = build_user_message(metrics, baseline, profile, notes=notes)
-    return system, user, notes
-
-
 def generate_critique(system, user, model=None, on_delta=None, key=None):
     """Run one chat call; returns ``(text, model)``. Raises without a key."""
     from .config import llm_base_url, llm_key, llm_model

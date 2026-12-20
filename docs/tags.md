@@ -72,9 +72,17 @@ has an older tag version than the registry; `/tags` shows the same line. With
 fewer than 20 std maps `refresh` warns: percentiles over a handful of maps are
 a ranking of the handful.
 
-`/tags` lists every tag with its rule, threshold and counts; `/tags/<id>` shows
-the distribution and the strongest maps with the stored explanation. Read-only:
-no tag is created or edited from the page.
+`/tags` leads with **your side** (`tags.player_view`): per bool tag, your runs
+split into flagged vs unflagged maps, the raw miss rates, and the gap in
+band-corrected miss residual (the weak spots' unit, `recommend.weekly_gap`):
+per-map clustered 95 % interval, a 12-week sparkline anchored on your newest run,
+and a verdict ("gap shrinking"/"gap growing") only when the change between the
+last 4 weeks and before excludes zero. The library diagnostics (rule, threshold,
+how many maps flagged, which is about a quarter by construction) sit in a fold
+below. `/tags/<id>` shows the same panel for one tag, the distribution, and the
+strongest maps inside an SR window (`?sr_min=&sr_max=`, default comfort − 1.5★ to
+ceiling + 1★ via `tags.sr_window`; unbounded, the top "jumpy" maps were 0.1★ test
+maps). Read-only: no tag is created or edited from the page.
 
 ## Adding a tag
 

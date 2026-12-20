@@ -458,7 +458,9 @@ def analyze(replay_path, map_path, tag="run", do_charts=False,
                        "mod_string": metrics["mod_string"],
                        "counts_recorded": recorded, "counts_detected": detected,
                        "trust": trust, "objects": records},
-                      f, indent=1, allow_nan=False)
+                      # compact: this is the bulk of out/ (a long map runs to MBs)
+                      # and only programs read it
+                      f, separators=(",", ":"), allow_nan=False)
 
     # derived index: a projection of what was just written. Best-effort by
     # design -- a locked or read-only index must never lose an analysis.

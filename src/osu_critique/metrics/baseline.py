@@ -24,6 +24,8 @@ over five runs is not a baseline.
 """
 from __future__ import annotations
 
+from ..stats import median
+
 MIN_RUNS = 8                # below this, "your history" is not a baseline
 AIM_BAND = (0.5, 2.0)       # the required-speed band aim is compared at, px/ms
                             # (the "usable range" the reference data ends at)
@@ -96,11 +98,56 @@ def _ident(m):
     return (m.get("replay_md5") or m.get("tag"), m.get("played_at"))
 
 
-def history_report(metrics, runs, min_runs=MIN_RUNS):
-    """Compare one run against the stored ones. ``runs`` is [(name, metrics)]."""
+def mod_family(m) -> str:
+    """The metrics-dict twin of the ``plays.mod_family`` column (index.py)."""
+    mods = m.get("mods") or {}
+    rate = "DT" if (mods.get("DT") or mods.get("NC")) else ("HT" if mods.get("HT") else "")
+    size = "HR" if mods.get("HR") else ("EZ" if mods.get("EZ") else "")
+    return (rate + size) or "NM"
+
+
+def _relax(m) -> bool:
+    mods = m.get("mods") or {}
+    return bool(mods.get("RX") or mods.get("AP")
+                or (m.get("aim_mode") or {}).get("is_relax"))
+
+
+def _comparable_to(metrics, others, srs):
+    """The stored runs this one may be ranked against (the shared rule above):
+    same player, earlier, completed non-Relax, same mod family, same star band
+    when both stars are known."""
+    me_player, me_when = metrics.get("player"), metrics.get("played_at")
+    me_family = mod_family(metrics)
+    me_sr = (srs or {}).get(_ident(metrics)[0])
+    keep = []
+    for m in others:
+        if me_player and m.get("player") and m["player"] != me_player:
+            continue
+        if _relax(m) or m.get("failed_play"):
+            continue
+        if me_when and (not m.get("played_at") or m["played_at"] >= me_when):
+            continue
+        if mod_family(m) != me_family:
+            continue
+        if me_sr is not None:
+            sr = (srs or {}).get(_ident(m)[0])
+            if sr is None or band_of(sr) != band_of(me_sr):
+                continue
+        keep.append(m)
+    return keep, me_sr
+
+
+def history_report(metrics, runs, min_runs=MIN_RUNS, srs=None):
+    """Compare one run against the stored ones. ``runs`` is [(name, metrics)].
+
+    ``srs`` maps a run's replay md5 (or tag) to its star rating; with it the
+    comparison is also restricted to this run's star band."""
     me = _ident(metrics)
     others = [m for _n, m in runs if _ident(m) != me]
-    block = {"n_runs": len(others), "min_runs": min_runs, "metrics": {}}
+    others, me_sr = _comparable_to(metrics, others, srs)
+    block = {"n_runs": len(others), "min_runs": min_runs, "metrics": {},
+             "family": mod_family(metrics),
+             "band": band_of(me_sr) if me_sr is not None else None}
     for key in METRICS:
         value = NORMALISERS[key](metrics)
         values = [NORMALISERS[key](m) for m in others]
@@ -137,7 +184,12 @@ def _verdict(block):
 
 def describe(block):
     """Human-readable lines for the comparison block."""
-    lines = [f"AGAINST YOUR HISTORY ({block['n_runs']} stored runs, "
+    scope = f"earlier {block.get('family', 'NM')} runs"
+    if block.get("band") is not None:
+        scope += f" at {block['band']:.1f}★ ±{BAND_STARS / 2:.2f}"
+    else:
+        scope += ", any star rating (this run has no SR)"
+    lines = [f"AGAINST YOUR HISTORY ({block['n_runs']} {scope}, "
              f"min {block['min_runs']})"]
     for key, v in block["metrics"].items():
         label, unit = LABELS[key]
@@ -150,3 +202,151 @@ def describe(block):
                      f"(median {v['median']:.2f}, p10 {v['p10']:.2f}, p90 {v['p90']:.2f})")
     lines.append(f"  verdict: {block['verdict']}")
     return lines
+
+
+# ------------------------------------------------ the shared band baseline --
+#
+# One population rule for every "compared with your history" number (digest,
+# CLI report, dashboard, recommend; OVERHAUL R3). A run is compared only with
+#
+# - the same player's **earlier** runs (never later ones, never itself),
+# - completed, trusted, non-Relax plays (the game taps for Relax),
+# - in the same mod family (a DT play is another map as far as timing goes),
+# - in the same star band (median misses per 100 objects roughly double from
+#   3★ to 5★, so an unbanded percentile mostly measures what you chose to play).
+#
+# Every figure carries its n. Below ``MIN_BAND`` earlier runs in a band a run
+# gets no percentile; below ``MIN_SESSION`` scored runs a session gets none.
+
+BAND_STARS = 0.5            # star band width; the recommender's miss bands
+MIN_BAND = 5                # earlier runs a band needs before a run is scored
+MIN_SESSION = 8             # scored runs a session needs before it gets a figure
+
+#: the scalars every consumer compares, lower is better for both
+SCALARS = ("timing", "miss")
+SCALAR_LABELS = {"timing": "timing spread (UR as % of the 300-window)",
+                 "miss": "misses per 100 objects"}
+
+
+def band_of(value, width: float = BAND_STARS) -> float:
+    """The star band ``value`` falls in (nearest multiple of ``width``)."""
+    return round(float(value) / width) * width
+
+
+def band_medians(pairs, width: float, min_n: int) -> dict:
+    """``{band: median}`` over ``(sr, value)`` pairs, bands with ``min_n`` values."""
+    import statistics as st
+
+    buckets: dict[float, list] = {}
+    for sr, value in pairs:
+        if sr is None or value is None:
+            continue
+        buckets.setdefault(band_of(sr, width), []).append(value)
+    return {band: st.median(vals) for band, vals in buckets.items()
+            if len(vals) >= min_n}
+
+
+def miss_per_100(counts, n_objects) -> float | None:
+    """Misses per 100 objects from a counts dict (or its JSON text)."""
+    import json
+
+    if isinstance(counts, str):
+        try:
+            counts = json.loads(counts or "{}")
+        except ValueError:
+            return None
+    if not counts or not n_objects:
+        return None
+    return 100.0 * int(counts.get("miss") or 0) / n_objects
+
+
+def row_scalars(row) -> dict:
+    """The comparable scalars of one ``plays`` row."""
+    return {"timing": row["ur_pct_of_300"],
+            "miss": miss_per_100(row["counts_recorded_json"], row["n_objects"])}
+
+
+_median = median
+
+
+class Baseline:
+    """One player's comparable history, cut into (mod family, star band) cells."""
+
+    def __init__(self, rows, player: str | None = None):
+        self.player = player
+        self.n = 0
+        self._cells: dict[tuple, list] = {}
+        for row in rows:
+            key = self.key(row)
+            if key is None:
+                continue
+            self.n += 1
+            self._cells.setdefault(key, []).append(
+                (row["played_at"], row["run_id"], row_scalars(row)))
+        for entries in self._cells.values():
+            entries.sort(key=lambda e: (e[0], e[1]))
+        self._whens = {k: [e[0] for e in v] for k, v in self._cells.items()}
+
+    @staticmethod
+    def key(row):
+        if row["sr"] is None or row["played_at"] is None:
+            return None
+        return (row["mod_family"] or "NM", band_of(row["sr"]))
+
+    def compare(self, row) -> dict:
+        """This run against the earlier runs of its cell, per scalar."""
+        import bisect
+
+        key = self.key(row)
+        out = {"band": key[1] if key else None, "family": key[0] if key else None}
+        earlier = []
+        if key is not None and key in self._cells:
+            cut = bisect.bisect_left(self._whens[key], row["played_at"])
+            earlier = [e for e in self._cells[key][:cut] if e[1] != row["run_id"]]
+        mine = row_scalars(row)
+        for name in SCALARS:
+            value = mine[name]
+            values = [e[2][name] for e in earlier if e[2][name] is not None]
+            block = {"value": value, "n": len(values),
+                     "enough": value is not None and len(values) >= MIN_BAND}
+            if block["enough"]:
+                median = _median(values)
+                block.update(median=median, residual=value - median,
+                             better_than_pct=better_than_pct(value, values, True))
+            out[name] = block
+        return out
+
+    def session(self, rows) -> dict:
+        """A set of runs (a digest window) as the median of its per-run figures.
+
+        A median of within-band percentiles is difficulty-normalised by
+        construction: an evening of easy maps is scored against easy maps.
+        """
+        compared = [self.compare(r) for r in rows]
+        out = {"n_history": self.n, "n_runs": len(rows), "min_session": MIN_SESSION,
+               "min_band": MIN_BAND, "band_stars": BAND_STARS}
+        for name in SCALARS:
+            scored = [c[name] for c in compared if c[name]["enough"]]
+            enough = len(scored) >= MIN_SESSION
+            out[name] = {
+                "n": len(scored), "enough": enough,
+                "pct": _median([s["better_than_pct"] for s in scored]) if enough else None,
+                "residual": _median([s["residual"] for s in scored]) if enough else None,
+            }
+        return out
+
+
+#: the columns :class:`Baseline` reads
+BASELINE_COLUMNS = ("run_id, played_at, sr, mod_family, ur_pct_of_300, n_objects, "
+                    "counts_recorded_json")
+
+
+def load(conn, player: str | None) -> Baseline:
+    """The player's comparable history from the index's ``plays`` view."""
+    from ..index import comparable
+
+    where, args = comparable(player=player, mod_family=None)
+    rows = conn.execute(
+        f"SELECT {BASELINE_COLUMNS} FROM plays WHERE trust_ok = 1" + where,
+        args).fetchall()
+    return Baseline(rows, player=player)

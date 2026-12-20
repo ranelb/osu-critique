@@ -16,3 +16,10 @@
 {% macro learn(term_id) -%}
 <a class="gloss-mark" href="/learn#{{ term_id }}" title="what this means">?</a>
 {%- endmacro %}
+
+{# A pattern id (family, bucket, class key, dimension) as its display name from
+   the one label table (labels.py), linked to the /learn entry defining it. The
+   raw id never reaches the page on its own. #}
+{% macro pattern(raw) -%}
+{{ gloss(raw | label_anchor, raw | label) }}
+{%- endmacro %}

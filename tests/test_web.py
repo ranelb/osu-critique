@@ -184,7 +184,8 @@ def test_map_page_shows_the_attempts_and_the_cross_attempt_block(client):
     assert r.status_code == 200
     assert "DEAFHEAVEN" in r.text
     assert "attempts" in r.text
-    assert r.text.count('href="/run/') == 3
+    table = r.text.split('id="attempts"')[1].split("</section>")[0]
+    assert table.count('href="/run/') == 3
     assert "Cross-attempt structure" in r.text
     assert "consistent weakness" in r.text or "swings" in r.text
 
@@ -196,8 +197,9 @@ def test_map_page_golden_structure(client):
     headings = [h for h in ("Attempts", "Cross-attempt structure", "Annotations")
                 if h in html]
     assert headings == ["Attempts", "Cross-attempt structure", "Annotations"]
-    # newest attempt first, with its real numbers
-    assert html.index("2026-09-20 10:00") < html.index("2026-09-10 10:00")
+    # newest attempt first in the table, with its real numbers
+    table = html.split('id="attempts"')[1]
+    assert table.index("2026-09-20 10:00") < table.index("2026-09-10 10:00")
     assert "95.00%" in html and "80.00%" in html
     # the untrusted attempt is marked, not hidden
     assert "differs" in html
@@ -691,6 +693,21 @@ def test_feed_hides_digests_with_no_plays(tmp_path):
     page = TestClient(create_app(outdir=out, index_on_boot=False)).get("/feed").text
     assert 'class="digest-head"' not in page
     assert "1 empty one hidden" in page
+
+
+def test_feed_shows_a_failed_export_even_with_no_plays(tmp_path, monkeypatch):
+    out = build_corpus(tmp_path)
+    from osu_critique import digest, export
+    monkeypatch.setattr(export, "run", lambda **k: {
+        "ok": False, "error": "could not open the osu! database: version 53"})
+    digest.build(outdir=out, since="2999-01-01T00:00:00", ingest_first=False,
+                 export_first=True)
+    page = TestClient(create_app(outdir=out, index_on_boot=False)).get("/feed").text
+    assert "Export from osu! failed" in page
+    assert "version 53" in page
+    assert "export failed</h2>" in page
+    assert "no new scores" not in page and "Nothing new in this window" not in page
+    assert "empty one" not in page
 
 
 def test_nav_links_the_feed(client):

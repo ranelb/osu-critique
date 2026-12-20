@@ -2,22 +2,25 @@
 {% from "partials/rail.html" import rail with context %}
 {% from "partials/osu.html" import open_in_osu with context %}
 {% block title %}dashboard · osu-critique{% endblock %}
+{% block scripts %}<script src="/static/htmx.min.js" defer></script>{% endblock %}
 {% block main_class %}has-rail{% endblock %}
 {% block rail %}{{ rail(toc, 'dashboard') }}{% endblock %}
 {% block body %}
 <h1 class="sr-only">dashboard</h1>
 
-{% if open_note == 'ok' %}
-<p class="fineprint pos open-note">osu! was asked to open that map.</p>
-{% elif open_note == 'no-id' %}
-<p class="fineprint warn open-note">That map has no online id in its .osu, so osu!
-  cannot be pointed at it.</p>
-{% elif open_note == 'error' %}
-<p class="fineprint warn open-note">Could not launch osu! — the launcher refused the
-  link. The server log has its exact error (<code>journalctl --user -u
-  osu-critique-web</code>). A flatpak's exported desktop entry passes URLs through
-  file forwarding and breaks them; this button calls the app id directly for that
-  reason.</p>
+{% if open_note %}<p>{% include "partials/open_note.html" %}</p>{% endif %}
+{% if queued_note %}<p class="fineprint" role="status">{{ {'added': 'Queued. It is at the bottom of your queue.',
+  'already': 'That map is already in your queue.',
+  'full': 'Your queue is full; clear what you have played first.'}[queued_note] }}
+  <a href="#w-queue">your queue →</a></p>{% endif %}
+{% if undo %}
+<form method="post" action="/blacklist/remove" class="undo-note fineprint" role="status">
+  Hidden {{ undo.name }} from recommendations.
+  {% if undo.md5 %}<input type="hidden" name="md5" value="{{ undo.md5 }}">{% endif %}
+  {% if undo.set_id %}<input type="hidden" name="set_id" value="{{ undo.set_id }}">{% endif %}
+  <input type="hidden" name="next" value="/#w-recommend">
+  <button class="link">undo</button>
+</form>
 {% endif %}
 
 {% set h = data.hero %}

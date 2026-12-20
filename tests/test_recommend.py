@@ -279,6 +279,24 @@ def test_build_is_deterministic(tmp_path):
     assert first == second
 
 
+def test_build_is_stable_across_hash_seeds(tmp_path):
+    """Set iteration order follows PYTHONHASHSEED; picks must not."""
+    import os
+    import subprocess
+    import sys
+    bucket_corpus(tmp_path)
+    code = ("import json, sys; from osu_critique import recommend; "
+            "r = recommend.build(sys.argv[1], player='you', limit=10); "
+            "print(json.dumps(r['recommendations'], sort_keys=True))")
+    outs = set()
+    for seed in ("0", "1", "12345"):
+        env = {**os.environ, "PYTHONHASHSEED": seed}
+        done = subprocess.run([sys.executable, "-c", code, str(tmp_path)], env=env,
+                              capture_output=True, text=True, check=True)
+        outs.add(done.stdout)
+    assert len(outs) == 1
+
+
 def test_without_an_index_build_says_so(tmp_path):
     result = recommend.build(tmp_path)
     assert "error" in result and result["recommendations"] == []
@@ -617,14 +635,28 @@ def _ratchet_corpus(tmp_path):
 
 
 def test_comfort_is_replayed_maps_not_the_recent_window(tmp_path):
+    """One-off pushes, however many, never move comfort (the anti-ratchet rule)."""
     _ratchet_corpus(tmp_path)
-    for i in range(70):  # enough recent runs that the 90d window is not "too thin"
-        add_run(tmp_path, f"{i % 10:x}" * 31 + "b", played_at=ago(1), tag=f"more{i}")
+    for i in range(70):  # plenty of recent runs, every one on a different 6.5 map
+        md5 = f"{i:02x}" * 15 + "cc"
+        add_map(tmp_path, md5, sr=6.5, set_id=2000 + i)
+        add_run(tmp_path, md5, played_at=ago(1), tag=f"more{i}")
     result = recommend.build(tmp_path, player="you")
     assert result["comfort_sr"] == pytest.approx(5.0 - recommend.COMFORT_OFFSET_SR)
     assert result["skills"]["window"] == "90d"
     assert result["skills"]["ceiling_sr"] >= 5.0
     assert "replayed" in result["skills"]["comfort_basis"]
+    assert "all history" in result["skills"]["comfort_basis"]
+
+
+def test_comfort_follows_maps_replayed_recently(tmp_path):
+    """Maps replayed within the window outrank an older replayed set."""
+    _ratchet_corpus(tmp_path)
+    for i in range(70):  # the ten 6.5 maps become replayed inside the window
+        add_run(tmp_path, f"{i % 10:x}" * 31 + "b", played_at=ago(1), tag=f"more{i}")
+    result = recommend.build(tmp_path, player="you")
+    assert result["comfort_sr"] == pytest.approx(6.5 - recommend.COMFORT_OFFSET_SR)
+    assert "last 90 d" in result["skills"]["comfort_basis"]
 
 
 def test_picks_stay_below_the_ceiling_with_a_small_stretch(tmp_path):

@@ -1,0 +1,42 @@
+{% from "partials/gloss.html" import learn with context %}
+{% set g = data.goal %}
+<section class="panel" id="w-goal">
+  <h2>This week {{ learn('weekly-goal') }}</h2>
+  {% if not g or g.off %}
+    <p class="muted">No weekly goal set. Pick one in <a href="/settings">settings</a>.</p>
+  {% else %}
+  <section class="statrow">
+    {% if g.goal_plays %}
+    <div class="statcard">
+      <span class="k">attempts</span>
+      <span class="v">{{ g.attempts }}<span class="unit"> / {{ g.goal_plays }}</span></span>
+      <span class="k2">{{ g.completed }} completed · {{ g.days }} day{{ '' if g.days == 1 else 's' }} played</span>
+      <div class="meter"><i style="width: {{ [100, (100 * g.attempts / g.goal_plays) | round(0)] | min }}%"></i></div>
+    </div>
+    {% endif %}
+    {% if g.goal_focus and g.weakness %}
+    <div class="statcard" title="attempts on maps on the weak side of your top weak spot">
+      <span class="k">on your weak spot</span>
+      <span class="v">{{ g.focus }}<span class="unit"> / {{ g.goal_focus }}</span></span>
+      <span class="k2">{{ g.weakness.label }}{% if g.weakness.verdict %} · gap {{ g.weakness.verdict }}{% endif %}</span>
+      <div class="meter"><i style="width: {{ [100, (100 * g.focus / g.goal_focus) | round(0)] | min }}%"></i></div>
+    </div>
+    {% endif %}
+  </section>
+  <p class="fineprint">
+    {% if g.met %}Goal met{% if g.days_left %}, {{ g.days_left }} day{{ '' if g.days_left == 1 else 's' }} to spare{% endif %}.
+    {% else %}{{ g.days_left }} day{{ '' if g.days_left == 1 else 's' }} left after today.{% endif %}
+    Weeks run Monday to Sunday, local time; Relax does not count.
+    {% if g.goal_focus and not g.weakness %}No weak spot cleared the gate, so only attempts count.{% endif %}
+  </p>
+  {% if g.history %}
+  <p class="goal-weeks fineprint" aria-label="the last {{ g.history | length }} weeks">
+    {% for w in g.history | reverse %}
+    <span class="pill {{ 'good-pill' if w.met else '' }}"
+          title="week of {{ w.label }}: {{ w.attempts }} attempts, {{ w.focus }} on the weak spot">{{ w.label }} {{ '✓' if w.met else '·' }}</span>
+    {% endfor %}
+    <span class="muted">past weeks, against today's goal</span>
+  </p>
+  {% endif %}
+  {% endif %}
+</section>

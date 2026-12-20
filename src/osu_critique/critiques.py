@@ -19,10 +19,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+
+from .fsutil import write_json_atomic
 
 SIDECAR_VERSION = 1
 MAX_BODY = 200_000
@@ -89,10 +90,7 @@ def save(outdir, critique: dict) -> Path:
         "created": critique.get("created") or _now(),
         "body": str(critique["body"])[:MAX_BODY],
     }
-    tmp = dest.with_suffix(".json.part")
-    tmp.write_text(json.dumps(payload, indent=1, ensure_ascii=False,
-                              sort_keys=True) + "\n")
-    os.replace(tmp, dest)
+    write_json_atomic(dest, payload, indent=1, ensure_ascii=False, sort_keys=True)
     return dest
 
 

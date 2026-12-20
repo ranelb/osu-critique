@@ -68,15 +68,18 @@ def test_render_names_the_numbers_and_the_window():
            "runs": [{"when": "2026-10-21 20:00", "map": "A - B [Ins]",
                      "mods": "NM", "accuracy": 0.91, "ur": 120.0, "miss": 2,
                      "trust": True}],
-           "history": {"n": 40, "timing_pct": 71.0, "timing_median": 70.0,
-                       "miss_pct": 44.0, "miss_median": 3.7},
+           "history": {"n": 40, "n_runs": 9, "min_session": 8, "min_band": 5,
+                       "band_stars": 0.5,
+                       "timing_pct": 71.0, "timing_n": 9, "timing_residual": -3.2,
+                       "miss_pct": None, "miss_n": 4, "miss_residual": None},
            "maps": [], "ingest": {"analysed": 1, "known": 0, "failed": 0,
                                   "seconds": 0.4}}
     text = digest.render(doc)
     assert "1 new play over 1 map" in text
     assert "since 2026-10-20 10:00" in text
     assert "91.00%" in text
-    assert "71%" in text and "44%" in text
+    assert "**71%**" in text and "n = 9" in text and "3.2 pts" in text
+    assert "miss rate: too few comparable runs (4 scored, 8 needed)" in text
     assert "no model was called" in text
 
 
@@ -107,19 +110,55 @@ def test_stdout_mode_writes_nothing(tmp_path):
     assert not (out / "digests").exists()
 
 
-def test_history_compares_only_prior_runs(tmp_path):
+def _stars(out: Path, sr=4.0):
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "stars_by_md5.json").write_text(json.dumps({M: {"NM": sr}}))
+
+
+def test_history_compares_only_prior_runs_in_the_band(tmp_path):
     out = tmp_path / "out"
+    _stars(out)
     for i in range(12):                       # history: spread 80..91%
         write_run(out, run_doc(f"h{i}", f"h{i:031d}",
                                f"2026-09-{i + 1:02d}T20:00:00",
                                ur_pct=80.0 + i))
+    for j in range(8):                        # the session, each better than before
+        write_run(out, run_doc(f"n{j}", f"n{j:031d}",
+                               f"2026-10-{20 + j:02d}T20:00:00", ur_pct=52.0 - j))
+    # a later run is never part of an earlier run's baseline: if it leaked,
+    # the eight above would each beat 12 of 13 and the median would drop to 92%
+    write_run(out, run_doc("late", "l" * 32, "2026-10-30T20:00:00", ur_pct=1.0))
+    doc = digest.build(outdir=out, since="2026-10-01T00:00:00", ingest_first=False)
+    h = doc["history"]
+    assert h["timing_n"] == 9
+    assert h["timing_pct"] == pytest.approx(100.0)
+    assert h["timing_residual"] < 0
+    assert "beat **100%** of its band" in doc["markdown"]
+
+
+def test_history_below_the_session_floor_says_too_few(tmp_path):
+    out = tmp_path / "out"
+    _stars(out)
+    for i in range(12):
+        write_run(out, run_doc(f"h{i}", f"h{i:031d}",
+                               f"2026-09-{i + 1:02d}T20:00:00", ur_pct=80.0 + i))
     write_run(out, run_doc("new", "n" * 32, "2026-10-20T20:00:00", ur_pct=52.0))
     doc = digest.build(outdir=out, since="2026-10-01T00:00:00", ingest_first=False)
-    assert doc["history"]["n"] == 12
-    assert doc["history"]["timing_pct"] is not None   # the feed draws a meter
-    # 52 is lower (better) than all twelve 80..91 values
-    assert doc["history"]["timing_pct"] == pytest.approx(100.0)
-    assert "better than **100%**" in doc["markdown"]
+    assert doc["history"]["timing_pct"] is None
+    assert doc["history"]["timing_n"] == 1
+    assert "too few comparable runs (1 scored, 8 needed)" in doc["markdown"]
+
+
+def test_history_without_star_ratings_scores_nothing(tmp_path):
+    out = tmp_path / "out"                    # no stars cache: no band, no figure
+    for i in range(12):
+        write_run(out, run_doc(f"h{i}", f"h{i:031d}",
+                               f"2026-09-{i + 1:02d}T20:00:00", ur_pct=80.0 + i))
+    for j in range(8):
+        write_run(out, run_doc(f"n{j}", f"n{j:031d}",
+                               f"2026-10-{20 + j:02d}T20:00:00", ur_pct=52.0))
+    doc = digest.build(outdir=out, since="2026-10-01T00:00:00", ingest_first=False)
+    assert doc["history"]["timing_pct"] is None
 
 
 def test_ingest_skips_known_replays_and_analyses_new_ones(tmp_path, monkeypatch):
@@ -152,6 +191,7 @@ def test_ingest_skips_known_replays_and_analyses_new_ones(tmp_path, monkeypatch)
     assert stats["known"] == 1
     assert stats["analysed"] == 1
     assert stats["tags"] == ["Insane_2026-10-20_2000"]
+    assert "rated" in stats            # SR + pp are refreshed at ingest (R3)
     assert index.connect(out / index.DB_FILENAME).execute(
         "SELECT COUNT(*) FROM runs WHERE replay_md5 = ?", ("f" * 32,)).fetchone()[0] == 1
 
@@ -277,7 +317,11 @@ def test_an_export_failure_is_reported_not_fatal(tmp_path, monkeypatch):
                                          "tags": [], "watermark": 0.0})
     doc = digest.build(outdir=out, since="2026-10-28T00:00:00", write=False,
                        quiet=True)
-    assert "No replays to read: no BeatmapExporter found" in doc["markdown"]
+    assert "**No plays read**" in doc["markdown"]
+    assert "Export from osu! failed" in doc["markdown"]
+    assert "no BeatmapExporter found" in doc["markdown"]
+    assert "Nothing new" not in doc["markdown"]
+    assert "no new scores" not in doc["markdown"]
 
 
 def test_an_empty_window_says_why(tmp_path):
@@ -393,7 +437,91 @@ def test_the_headline_names_failures_first():
     except KeyError:
         pytest.skip("render needs a fuller digest doc")
     body = [ln for ln in text.splitlines() if ln and not ln.startswith("#")]
-    assert body[0].startswith("**⚠ 48 replays failed to analyse**")
+    assert body[0].startswith("**⚠ 48 of 48 replays failed to analyse")
     assert "ValueError ×47" in body[0] and "OSError ×1" in body[0]
     assert body[0].index("ValueError") < body[0].index("OSError")
-    assert any("Nothing new" in ln for ln in body)
+    assert "retried" in body[0]
+    # a window where every replay failed is not "nothing new"
+    assert not any("Nothing new" in ln for ln in body)
+    assert any("No new play could be read" in ln for ln in body)
+
+
+def test_ingest_rates_new_runs_with_the_paired_map(tmp_path, monkeypatch):
+    """OVERHAUL R3: pp and SR are computed at ingest, from the map the replay
+    was paired with, so they never go stale behind a manual command."""
+    from osu_critique.metrics import difficulty
+    seen = {}
+
+    def fake_refresh(outdir, rows, paths=None, log=print):
+        seen["tags"] = [r["tag"] for r in rows]
+        seen["paths"] = paths
+        return {"stars": 1, "pp": len(rows)}
+
+    monkeypatch.setattr(difficulty, "refresh", fake_refresh)
+    out = tmp_path / "out"
+    write_run(out, run_doc("old", "o" * 32, "2026-10-01T20:00:00"))
+    map_file = tmp_path / "map.osu"
+    map_file.write_text("osu file format v14")
+    fresh = tmp_path / "x (2026-10-20_20-00).osr"
+    fresh.write_bytes(b"y")
+    monkeypatch.setattr("osu_critique.io.pairing.pair_all",
+                        lambda replay_filter=None: [("lazer", str(fresh), str(map_file))])
+    monkeypatch.setattr(digest, "_replay_md5", lambda p: "f" * 32)
+    monkeypatch.setattr("osu_critique.report.analyze",
+                        lambda replay_path, map_path, tag="run", outdir=None, **kw:
+                        write_run(Path(outdir), run_doc(tag, "f" * 32,
+                                                        "2026-10-20T20:00:00")))
+    stats = digest.ingest(out, since_epoch=0, quiet=True)
+    assert stats["rated"] == {"stars": 1, "pp": 1}
+    assert seen["paths"] == {M: str(map_file)}
+    text = digest.render({"generated": "2026-10-24T19:00:00",
+                          "window_from": None, "n_runs": 0, "n_maps": 0,
+                          "runs": [], "maps": [], "history": {}, "ingest": stats})
+    assert "Rated 1 new plays (pp)" in text
+
+
+def test_a_rating_failure_never_fails_the_ingest(tmp_path, monkeypatch):
+    from osu_critique.metrics import difficulty
+
+    def boom(*a, **k):
+        raise RuntimeError("rosu-pp-py is not installed")
+
+    monkeypatch.setattr(difficulty, "refresh", boom)
+    out = tmp_path / "out"
+    out.mkdir()
+    write_run(out, run_doc("t", "f" * 32, "2026-10-20T20:00:00"))
+    res = digest._rate(out, {"t": "/nowhere.osu"}, quiet=True)
+    assert res["error"].startswith("RuntimeError")
+
+
+def test_refresh_fills_both_caches_from_the_given_path_only(tmp_path):
+    pytest.importorskip("rosu_pp_py")
+    from osu_critique.metrics import difficulty
+
+    osu = Path(__file__).parent / "fixtures" / "synth_clean.osu"
+    md5 = "c" * 32
+    out = tmp_path / "out"
+    out.mkdir()
+    row = {**run_doc("t", "r" * 32, "2026-10-20T20:00:00"), "beatmap_md5": md5,
+           "mod_string": "HDDT"}
+    done = difficulty.refresh(out, [row], {md5: str(osu)}, log=lambda *_: None)
+    assert done == {"stars": 1, "pp": 1}
+    stars = json.loads((out / "stars_by_md5.json").read_text())
+    assert set(stars[md5]) == {"NM", "DT"} and stars[md5]["DT"] > stars[md5]["NM"]
+    assert json.loads((out / "pp_by_replay.json").read_text())["r" * 32]["pp"] > 0
+    # the lazer index cache is read, never rebuilt here
+    assert not (out / "lazer_md5_index.json").exists()
+    # a second pass has nothing to do
+    assert difficulty.refresh(out, [row], {md5: str(osu)}) == {"stars": 0, "pp": 0}
+
+
+def test_a_summary_only_build_never_drives_the_exporter(tmp_path, monkeypatch):
+    monkeypatch.setattr("osu_critique.export.enabled", lambda: True)
+
+    def no(*a, **k):
+        raise AssertionError("export.run called without ingest")
+
+    monkeypatch.setattr("osu_critique.export.run", no)
+    out = corpus(tmp_path / "out")
+    digest.build(outdir=out, since="2026-10-01T00:00:00", ingest_first=False,
+                 write=False)

@@ -23,7 +23,8 @@ text, so a rebuild that differs is a different artifact by definition.
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from . import timeutil
 
 FULL_REPORT_LIMIT = 10       # above this, per-replay reports are dropped
 MAP_TABLE_LIMIT = 40         # maps in the table, by play count
@@ -56,11 +57,6 @@ def _mod_clause(mods: str | None):
         sql, args = MOD_SQL[mods]
         return " AND " + sql, args
     return " AND COALESCE(mod_string, 'NM') LIKE ?", (f"%{mods}%",)
-
-
-def empty_selection() -> dict:
-    return {"runs": [], "maps": [], "since": None, "until": None, "mods": None,
-            "min_attempts": 0, "question": None}
 
 
 def from_query(query) -> dict:
@@ -127,8 +123,13 @@ def window(since: str | None, until: str | None,
                 hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
         except ValueError:
             end = None
-    return (start.isoformat(timespec="seconds") if start else None,
-            end.isoformat(timespec="seconds") if end else None)
+    # the bounds are local wall-clock days; played_at is naive UTC
+    return (_to_utc(start).isoformat(timespec="seconds") if start else None,
+            _to_utc(end).isoformat(timespec="seconds") if end else None)
+
+
+def _to_utc(local: datetime) -> datetime:
+    return local.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def session_start(conn, now: datetime | None = None) -> str | None:
@@ -174,7 +175,7 @@ def resolve(conn, selection: dict, now: datetime | None = None,
 
     def add(where: str, args: tuple, into: dict | None = None):
         target = into if into is not None else found
-        sql = f"SELECT {_RUN_COLUMNS} FROM runs WHERE {where}"
+        sql = f"SELECT {_RUN_COLUMNS} FROM plays WHERE {where}"
         for row in conn.execute(sql, args):
             doc = dict(row)
             target.setdefault(doc["run_id"], doc)
@@ -230,6 +231,9 @@ def _fmt(value, digits=1, suffix=""):
 
 
 def _median(values):
+    # Not stats.median: this one skips None and keeps an odd-count median's own
+    # type (an int stays an int). The scope JSON is hashed into the saved-answer
+    # key, so a 5 becoming 5.0 would orphan every stored answer.
     vals = sorted(v for v in values if v is not None)
     if not vals:
         return None
@@ -269,9 +273,15 @@ def _selector_line(selection: dict) -> str:
     return "; ".join(parts) or "nothing"
 
 
+def _tap_urs(rows: list[dict]) -> list[float]:
+    """UR a median may mix: not Relax (the game taps), not DT/HT (map clock)."""
+    return [r["ur"] for r in rows if r.get("ur") is not None
+            and not r.get("is_relax") and r.get("mod_family", "NM") not in ("DT", "HT")]
+
+
 def _overview(rows: list[dict]) -> list[str]:
     accs = [r["accuracy"] for r in rows if r.get("accuracy") is not None]
-    urs = [r["ur"] for r in rows if r.get("ur") is not None]
+    urs = _tap_urs(rows)
     errs = [r["hit_error_mean"] for r in rows if r.get("hit_error_mean") is not None]
     stds = [r["hit_error_std"] for r in rows if r.get("hit_error_std") is not None]
     repeats = sum(1 for r in rows if r.get("full_combo"))
@@ -283,7 +293,8 @@ def _overview(rows: list[dict]) -> list[str]:
         f"- accuracy: median {_fmt(median_acc * 100 if median_acc is not None else None, 1, '%')}"
         f", best {_fmt(max(accs) * 100 if accs else None, 1, '%')}"
         f", worst {_fmt(min(accs) * 100 if accs else None, 1, '%')}",
-        f"- UR: median {_fmt(_median(urs), 0)}"
+        f"- UR (n = {len(urs)}; DT/HT and Relax runs left out): median "
+        f"{_fmt(_median(urs), 0)}"
         f", best {_fmt(min(urs) if urs else None, 0)}"
         f", worst {_fmt(max(urs) if urs else None, 0)}",
         f"- {sum(misses)} miss(es) in total, median {_fmt(_median(misses), 0)} per run",
@@ -310,12 +321,12 @@ def _map_table(rows: list[dict]) -> tuple[list[str], int]:
         by_map.setdefault(row.get("beatmap_md5") or "", []).append(row)
     ordered = sorted(by_map.items(), key=lambda kv: (-len(kv[1]),
                                                      _map_label(kv[1][0])))
-    shown, omitted = ordered[:MAP_TABLE_LIMIT], len(ordered) - MAP_TABLE_LIMIT
+    shown, omitted = ordered[:MAP_TABLE_LIMIT], max(0, len(ordered) - MAP_TABLE_LIMIT)
     lines = ["| map | plays | best acc | median acc | miss | UR median |",
              "|---|---|---|---|---|---|"]
     for _md5, group in shown:
         accs = [r["accuracy"] for r in group if r.get("accuracy") is not None]
-        urs = [r["ur"] for r in group if r.get("ur") is not None]
+        urs = _tap_urs(group)
         lines.append(
             f"| {_map_label(group[0])} | {len(group)} "
             f"| {_fmt(max(accs) * 100 if accs else None, 1, '%')} "
@@ -337,7 +348,7 @@ def _run_table(rows: list[dict]) -> tuple[list[str], int]:
         if r.get("is_relax"):
             flags.append("relax")
         lines.append(
-            f"| {(r.get('played_at') or '?')[:16].replace('T', ' ')} "
+            f"| {timeutil.play_label(r.get('played_at')) or '?'} "
             f"| {_map_label(r)} | {r.get('mod_string') or 'NM'} "
             f"| {_fmt((r.get('accuracy') or 0) * 100, 1, '%')} "
             f"| {_fmt(r.get('ur'), 0)} | {_misses(r)} "
@@ -403,7 +414,7 @@ def _per_run_reports(rows: list[dict], metrics: dict[str, dict]) -> str:
         if not doc:
             continue
         title = (f"## {_map_label(row)} — "
-                 f"{(row.get('played_at') or '?')[:16].replace('T', ' ')} "
+                 f"{timeutil.play_label(row.get('played_at')) or '?'} "
                  f"({row.get('mod_string') or 'NM'})")
         try:
             body = to_text(doc, sections(doc))
@@ -471,9 +482,9 @@ def _trend_block(rows: list[dict], metrics: dict[str, dict]) -> str:
     if not blocks:
         return ""
     head = (f"## Patterns over time (first {third} plays vs last {third})\n"
-            f"Early: {early[0].get('played_at', '?')[:10]} → "
-            f"{early[-1].get('played_at', '?')[:10]}; late: "
-            f"{late[0].get('played_at', '?')[:10]} → {late[-1].get('played_at', '?')[:10]}. "
+            f"Early: {(timeutil.play_label(early[0].get('played_at'), with_time=False) or '?')} → "
+            f"{(timeutil.play_label(early[-1].get('played_at'), with_time=False) or '?')}; late: "
+            f"{(timeutil.play_label(late[0].get('played_at'), with_time=False) or '?')} → {(timeutil.play_label(late[-1].get('played_at'), with_time=False) or '?')}. "
             f"Rates are the non-300 share per bucket, weighted by objects; a name "
             f"appears only when both ends hold at least {TREND_MIN_N} objects. "
             f"A positive Δ means worse, a negative one means better.")
@@ -491,8 +502,8 @@ def render(rows: list[dict], metrics: dict[str, dict], selection: dict,
     if question:
         parts += ["## The question", "", question, ""]
 
-    span = (f"{(rows[0].get('played_at') or '?')[:16].replace('T', ' ')} → "
-            f"{(rows[-1].get('played_at') or '?')[:16].replace('T', ' ')}"
+    span = (f"{timeutil.play_label(rows[0].get('played_at')) or '?'} → "
+            f"{timeutil.play_label(rows[-1].get('played_at')) or '?'}"
             if rows else "—")
     n_maps = len({r.get("beatmap_md5") for r in rows})
     header = [f"- {len(rows)} run{'' if len(rows) == 1 else 's'} over "

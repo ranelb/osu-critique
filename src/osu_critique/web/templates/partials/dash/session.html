@@ -1,0 +1,79 @@
+{% set p = data.pending or {} %}
+{% set s = data.session %}
+<section class="panel" id="w-session">
+  {% if p.last and p.last.health %}
+  <p class="health" id="digest-health">
+    <b>⚠ Last digest: {{ p.last.health }}.</b>
+    {% if p.last.ingest.first_error %}<span class="fineprint">First error: <code>{{ p.last.ingest.first_error }}</code></span>{% endif %}
+    <a href="/feed">see the feed →</a>
+  </p>
+  {% endif %}
+
+  <h2>Last session{% if s %} <span class="count">{{ s.n_runs }}</span>{% endif %}</h2>
+  {% if not s %}
+    <p class="muted">No plays yet.</p>
+  {% else %}
+  <p class="fineprint">{{ s.start }}{% if s.end != s.start %} – {{ s.end[-5:] }}{% endif %}
+    {% if s.minutes %}· {{ s.minutes }} min{% endif %} · {{ s.maps }} map{{ '' if s.maps == 1 else 's' }}
+    · plays less than {{ s.gap_minutes }} min apart{% if s.cut %} (only the newest {{ s.n_runs }} shown){% endif %}.
+    Each run is ranked against your earlier runs in the same mod family and
+    {{ s.summary.band_stars }}★ band.</p>
+
+  <section class="statrow">
+    {% for key, label in [('timing', 'timing spread'), ('miss', 'miss rate')] %}
+    {% set b = s.summary[key] %}
+    {% if b.enough %}
+    <div class="statcard" title="median of the session's per-run within-band percentiles">
+      <span class="k">{{ label }} · within band</span>
+      <span class="v">{{ b.pct | num(0) }}<span class="unit">%</span></span>
+      <span class="k2">typical run beat that share of its band · n = {{ b.n }}</span>
+      <div class="meter"><i style="width: {{ b.pct | num(0) }}%"></i></div>
+    </div>
+    {% else %}
+    <div class="statcard muted" title="a session needs {{ s.summary.min_session }} runs with band history before it gets a figure">
+      <span class="k">{{ label }} · within band</span>
+      <span class="v">too few</span>
+      <span class="k2">{{ b.n }} of {{ s.summary.min_session }} comparable runs</span>
+    </div>
+    {% endif %}
+    {% endfor %}
+  </section>
+
+  <div class="tscroll"><table class="data tight">
+    <thead><tr><th>when</th><th>map</th><th>mods</th><th class="num">★</th><th class="num">acc</th>
+      <th class="num" title="share of earlier same-band runs this run's timing spread beat">timing</th>
+      <th class="num" title="share of earlier same-band runs this run's miss rate beat">miss</th><th></th></tr></thead>
+    <tbody>
+    {% for r in s.runs[:15] %}
+      <tr>
+        <td class="muted">{{ r.when[-5:] }}</td>
+        <td><a href="/map/{{ r.beatmap_md5 }}">{{ r.map }}</a></td>
+        <td><span class="mods">{{ r.mods }}</span></td>
+        <td class="num">{% if r.sr %}{{ r.sr | num(2) }}{% else %}—{% endif %}</td>
+        <td class="num">{{ r.accuracy | pct }}</td>
+        {% if r.unscored %}
+        <td class="num muted" colspan="2">{{ r.unscored }}</td>
+        {% else %}
+        {% for c in [r.timing, r.miss] %}
+        <td class="num">{% if c is none %}—{% elif c.pct is none %}<span class="muted" title="{{ c.n }} earlier runs in this band; {{ s.summary.min_band }} needed">too few</span>{% else %}<span class="{{ 'pos' if c.pct >= 50 else 'neg' }}">{{ c.pct | num(0) }}%</span>{% endif %}</td>
+        {% endfor %}
+        {% endif %}
+        <td class="num"><a class="open" href="/run/{{ r.run_id }}">open →</a></td>
+      </tr>
+    {% endfor %}
+    {% if s.runs | length > 15 %}
+      <tr><td colspan="8" class="muted"><a href="/maps?sort=recent">… and {{ s.runs | length - 15 }} more →</a></td></tr>
+    {% endif %}
+    </tbody>
+  </table></div>
+  {% endif %}
+
+  {% set waiting = (p.exported or 0) + (p.failed or 0) %}
+  {% if waiting %}
+  <form method="post" action="/feed/digest" class="pending-row">
+    <input type="hidden" name="next" value="/">
+    <span>{% if p.exported %}<b>{{ p.exported }}</b> replay{{ '' if p.exported == 1 else 's' }} exported since the last ingest{% endif %}{% if p.exported and p.failed %}, {% endif %}{% if p.failed %}<b>{{ p.failed }}</b> queued for retry{% endif %} — not analysed yet.</span>
+    <button type="submit">digest now</button>
+  </form>
+  {% endif %}
+</section>

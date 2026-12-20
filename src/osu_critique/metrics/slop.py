@@ -15,6 +15,8 @@ import math
 import statistics as st
 from collections import Counter
 
+from ..stats import percentile
+
 #: a leg this many circle radii or longer is a "wide snap" (the jump bucket starts above 4)
 WIDE_R = 4.0
 #: a run of at least this many consecutive wide snaps is a "snap chain"
@@ -37,10 +39,7 @@ def _share(n, total):
     return round(float(n) / total, 4) if total else None
 
 
-def _pct(values, pct):
-    ordered = sorted(values)
-    i = min(len(ordered) - 1, max(0, int(round((pct / 100.0) * (len(ordered) - 1)))))
-    return ordered[i]
+_pct = percentile
 
 
 def _legs(objs):

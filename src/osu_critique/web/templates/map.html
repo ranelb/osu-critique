@@ -2,6 +2,7 @@
 {% from "partials/notes.html" import note_list with context %}
 {% from "partials/osu.html" import open_in_osu, osu_open with context %}
 {% from "partials/rail.html" import rail with context %}
+{% from "partials/gloss.html" import pattern with context %}
 {% block title %}{{ title_display }} · osu-critique{% endblock %}
 {% block main_class %}has-rail{% endblock %}
 {% block rail %}{{ rail(toc, 'this map') }}{% endblock %}
@@ -11,9 +12,10 @@
     <img class="hero-img" src="/api/cover/{{ md5 }}?size=hero" alt="" onerror="this.remove()">
     <div class="hero-shade"></div>
     <div class="hero-text">
-      <div class="crumbs"><a href="/maps">maps</a><span>/</span>{{ beatmap.version or '—' }}</div>
+      <div class="crumbs"><a href="/maps">maps</a><span>/</span>{{ title_display }}</div>
       <h1>{{ title_display }}</h1>
       <p class="meta">
+        {% if beatmap.version %}<b class="diffname">[{{ beatmap.version }}]</b>{% endif %}
         {% if beatmap.creator %}mapped by <b>{{ beatmap.creator }}</b>{% endif %}
         {% if beatmap.beatmap_id %}<span class="muted">#{{ beatmap.beatmap_id }}</span>{% endif %}
         {% if sr %}<span class="pill star">{{ sr | star }}</span>{% endif %}
@@ -24,8 +26,18 @@
 
   {% set is_blocked = (md5 in blocked_maps) or (beatmap.set_id in blocked_sets) %}
   <p class="fineprint map-actions">
-    {{ open_in_osu(beatmap_md5, request.url.path, 'play in osu!') }}
-    {{ osu_open(beatmap.beatmap_id, beatmap.set_id, 'direct link') }}
+    {{ open_in_osu(md5, request.url.path, 'play in osu!') }}
+    <span class="muted" title="the button asks the machine running this server to open osu!; the osu:// link asks your browser, for when the game runs on the device you are browsing from">or</span>
+    {{ osu_open(beatmap.beatmap_id, beatmap.set_id, 'osu:// link') }}
+    {% if in_queue %}<a class="pill" href="/#w-queue" title="this map is in your play-next queue">queued</a>
+    {% else %}
+    <form method="post" action="/queue/add" class="inline">
+      <input type="hidden" name="md5" value="{{ md5 }}">
+      <input type="hidden" name="why" value="from the map page">
+      <input type="hidden" name="next" value="{{ request.url.path }}">
+      <button class="link" title="add to the play-next queue on the dashboard">+ queue</button>
+    </form>
+    {% endif %}
     {% if is_blocked %}
       <span class="pill bad-pill">blacklisted</span> — the recommender will not
       suggest this again.
@@ -54,10 +66,22 @@
 
   <section class="statrow">
     <div class="statcard"><span class="k">attempts</span><span class="v">{{ n_attempts }}</span></div>
-    <div class="statcard"><span class="k">best accuracy</span><span class="v">{{ best.accuracy | pct if best else '—' }}</span></div>
+    <div class="statcard"><span class="k">best accuracy <a class="gloss-mark" href="/learn#accuracy" title="the classic formula; osu!lazer's results screen usually reads higher">?</a></span><span class="v">{{ best.accuracy | pct if best else '—' }}</span>{% if best and best.mod_family and best.mod_family != 'NM' %}<span class="k">{{ best.mod_string }}</span>{% endif %}</div>
+    {% if relax_best %}<div class="statcard" title="Relax/Autopilot plays: the game taps, so they never count as your best"><span class="k">Relax best</span><span class="v">{{ relax_best.accuracy | pct }}</span></div>{% endif %}
     <div class="statcard"><span class="k">average</span><span class="v">{{ avg_acc | pct }}</span></div>
     <div class="statcard"><span class="k">untrusted</span><span class="v {% if untrusted %}warn{% endif %}">{{ untrusted }}</span></div>
   </section>
+
+  {% if progress %}{% set pg = progress %}
+  <section class="panel" id="progress">
+    <h2>Progress <span class="count">{{ pg.n }} completed attempts</span></h2>
+    <p>First {{ pg.first | num(2) }}% → latest {{ pg.latest | num(2) }}%
+      {% set delta = pg.delta_pp %}{% include "partials/delta.html" %}</p>
+    {% include "partials/progress_svg.html" %}
+    <p class="fineprint">One dot per completed attempt without Relax, oldest on the left;
+      the larger dot is your best. Click a dot to open that run.</p>
+  </section>
+  {% endif %}
 
   {% include "partials/attempts.html" %}
 
@@ -66,19 +90,19 @@
     <h2>Cross-attempt structure</h2>
     <p class="verdict">{{ cross_attempt.verdict }}</p>
     <p class="fineprint">first → latest of {{ cross_attempt.n_attempts }} attempts:
-      {{ cross_attempt.attempts[0].played_at | when }}
-      → {{ cross_attempt.attempts[-1].played_at | when }}.</p>
+      {{ cross_attempt.attempts[0].played_at | played }}
+      → {{ cross_attempt.attempts[-1].played_at | played }}.</p>
     {% if cross_attempt.top %}
     <div class="tscroll"><table class="data tight">
       <thead><tr><th>biggest moves</th><th class="num">first</th><th class="num">latest</th>
-        <th class="num">Δ</th><th class="num">n (min)</th></tr></thead>
+        <th class="num">Δ miss rate</th><th class="num">n (min)</th></tr></thead>
       <tbody>
       {% for f in cross_attempt.top %}
         <tr>
-          <td>{{ f.name }}</td>
+          <td>{{ pattern(f.name) }}</td>
           <td class="num">{{ f.rates[0] | pct(1) }}</td>
           <td class="num">{{ f.rates[-1] | pct(1) }}</td>
-          <td class="num {{ 'neg' if f.delta_pts > 0 else 'pos' }}">{{ '%+.1f' | format(f.delta_pts) }} pts</td>
+          <td class="num {{ 'neg' if f.delta_pts > 0 else 'pos' }}">{{ '▲' if f.delta_pts > 0 else ('▼' if f.delta_pts < 0 else '=') }} {{ '%+.1f' | format(f.delta_pts) }} pp</td>
           <td class="num muted">{{ f.n | min }}</td>
         </tr>
       {% endfor %}
@@ -91,14 +115,14 @@
         {% if rows %}
         <div class="tscroll"><table class="data tight">
           <thead><tr><th>{{ label }}</th><th class="num">first</th><th class="num">latest</th>
-            <th class="num">Δ</th><th class="num">n (min)</th></tr></thead>
+            <th class="num">Δ miss rate</th><th class="num">n (min)</th></tr></thead>
           <tbody>
           {% for f in rows %}
             <tr>
-              <td>{{ f.name }}</td>
+              <td>{{ pattern(f.name) }}</td>
               <td class="num">{{ f.rates[0] | pct(1) }}</td>
               <td class="num">{{ f.rates[-1] | pct(1) }}</td>
-              <td class="num {{ 'neg' if f.delta_pts > 0 else 'pos' }}">{{ '%+.1f' | format(f.delta_pts) }} pts</td>
+              <td class="num {{ 'neg' if f.delta_pts > 0 else 'pos' }}">{{ '▲' if f.delta_pts > 0 else ('▼' if f.delta_pts < 0 else '=') }} {{ '%+.1f' | format(f.delta_pts) }} pp</td>
               <td class="num muted">{{ f.n | min }}</td>
             </tr>
           {% endfor %}
@@ -109,8 +133,8 @@
     </details>
     <p class="fineprint">A rate is only reported where the bucket has at least the map's solid gate
       ({{ cross_attempt.gate | round(0) | int }} objects). “consistent weakness” = worse than the play's own rate in
-      every attempt; “swings” is one-off noise until explained. The full per-attempt table is
-      <code>osu-critique attempts out/</code>.</p>
+      every attempt; “swings” is one-off noise until explained. Δ is the latest attempt's
+      miss rate minus the first's, in percentage points: ▲ means more misses.</p>
   </section>
   {% endif %}
 
@@ -118,11 +142,11 @@
     <h2>Annotations <span class="count">{{ notes.map | length }}</span></h2>
     {{ note_list(notes.map, "No map notes yet. Write one below — the coach reads these.") }}
     <form method="post" action="/map/{{ md5 }}/annotations" class="note-form">
-      <textarea name="body" rows="2" required
+      <textarea name="body" rows="2" required aria-label="note text"
         placeholder="What you noticed about this map (e.g. “the second kiai is where I lose the rhythm”)"></textarea>
       <div class="note-form-row">
-        <input name="t" placeholder="timestamp 2:14.312 (optional)">
-        <input name="tag" placeholder="tags (optional)">
+        <input name="t" placeholder="timestamp 2:14.312 (optional)" aria-label="timestamp, optional">
+        <input name="tag" placeholder="tags (optional)" aria-label="tags, optional">
         <button type="submit">add map note</button>
       </div>
     </form>

@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "partials/notes.html" import note_list with context %}
 {% from "partials/rail.html" import rail with context %}
+{% from "partials/osu.html" import open_in_osu with context %}
 {% set acc = metrics.get('accuracy') %}
 {% set he = metrics.get('hit_error_ms') or {} %}
 {% set aim = metrics.get('aim_px') or {} %}
@@ -13,7 +14,7 @@
 {% block body %}
 <article class="run" data-run-id="{{ run.run_id }}" data-rows-scale="{{ rows_scale }}">
   <div class="crumbs">
-    <a href="/">maps</a><span>/</span>
+    <a href="/maps">maps</a><span>/</span>
     {% if run.beatmap_md5 %}<a href="/map/{{ run.beatmap_md5 }}">{{ title_display }}</a>{% else %}{{ title_display }}{% endif %}
     <span>/</span>{{ run.when }}
   </div>
@@ -43,6 +44,14 @@
       {% if run.sr %}<span class="pill star">{{ run.sr | star }}</span>{% endif %}
       {% if run.pp %}<span class="pill">{{ run.pp | num(0) }}pp</span>{% endif %}
     </p>
+    <nav class="run-nav fineprint" aria-label="runs">
+      {% if nav.prev %}<a href="/run/{{ nav.prev.run_id }}" rel="prev" title="{{ nav.prev.map }}">← previous run</a>{% endif %}
+      {% if nav.next %}<a href="/run/{{ nav.next.run_id }}" rel="next" title="{{ nav.next.map }}">next run →</a>{% endif %}
+      {% if run.beatmap_md5 %}
+        <a href="/map/{{ run.beatmap_md5 }}">{% if nav.rank_label %}{{ nav.rank_label }} of {{ nav.of }} on this map{% else %}every attempt on this map{% endif %}</a>
+        {{ open_in_osu(run.beatmap_md5, request.url.path, 'retry in osu!') }}
+      {% endif %}
+    </nav>
   </header>
 
   {% if tb.get('note') %}
@@ -50,7 +59,8 @@
   {% endif %}
 
   <section class="statrow" id="stats">
-    <div class="statcard"><span class="k">accuracy</span><span class="v">{{ acc | pct }}</span></div>
+    <div class="statcard"><span class="k">accuracy</span><span class="v">{{ acc | pct }}</span>
+      <span class="k2"><a href="/learn#accuracy" title="the classic formula; osu!lazer also weighs slider ticks and ends, so its results screen usually reads higher">stable formula</a></span></div>
     <div class="statcard"><span class="k">UR</span><span class="v">{{ run.ur | num(0) }}</span>
       <span class="k2">{{ run.ur_pct_of_300 | num(0) }}% of window</span></div>
     <div class="statcard"><span class="k">counts</span><span class="v small">{{ counts.get('300', 0) }}<span class="x">/</span>{{ counts.get('100', 0) }}<span class="x">/</span>{{ counts.get('50', 0) }}<span class="x">/</span><span class="{{ 'neg' if counts.get('miss') }}">{{ counts.get('miss', 0) }}</span></span>
@@ -212,12 +222,11 @@
   <details class="panel fold" id="report">
     <summary>
       <span class="st">Deterministic critique</span>
-      <span class="peek">{{ n_report_sections }} sections of tables and thresholds — the same text
-        <code>osu-critique report</code> prints</span>
+      <span class="peek">{{ n_report_sections }} sections of tables and thresholds, rule-based and offline</span>
       <span class="acts">
-        <button class="ghost small" type="button" id="copy-report">copy</button>
+        <button class="ghost small" type="button" id="copy-report" aria-label="copy the report as text">copy</button>
         <a class="ghost small" href="/run/{{ run.run_id }}/report.txt"
-           target="_blank" rel="noopener">text</a>
+           target="_blank" rel="noopener" aria-label="open the report as plain text">text</a>
       </span>
     </summary>
     <div class="rsections">
@@ -265,7 +274,7 @@
     {{ note_list(notes.run, "No notes for this run yet.") }}
 
     <form method="post" action="/run/{{ run.run_id }}/annotations" class="note-form" id="note-form">
-      <textarea name="body" rows="2" required
+      <textarea name="body" rows="2" required aria-label="note text"
         placeholder="What happened here — and is it the map or this attempt?"></textarea>
       <div class="playhead">
         <input type="range" id="playhead" min="0" max="{{ duration_ms }}" step="10" value="0"
@@ -276,7 +285,7 @@
       </div>
       <input type="hidden" name="t_map" id="t-map">
       <div class="note-form-row">
-        <input name="tag" placeholder="tags (optional)">
+        <input name="tag" placeholder="tags (optional)" aria-label="tags, optional">
         <label class="check"><input type="checkbox" name="scope" value="map"> applies to the whole map</label>
         <button type="submit">save note</button>
       </div>
@@ -287,4 +296,4 @@
   </details>
 </article>
 {% endblock %}
-{% block scripts %}<script src="/static/app.js?v={{ asset_v }}" defer></script>{% endblock %}
+{% block scripts %}<script src="/static/app.js?v={{ asset_v }}" defer></script><script src="/static/htmx.min.js" defer></script>{% endblock %}

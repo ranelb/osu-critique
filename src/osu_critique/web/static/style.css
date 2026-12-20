@@ -25,7 +25,7 @@
   --line-2: #201a30;
   --text: #efeaf7;
   --muted: #a196ba;
-  --dim: #6f6588;
+  --dim: #8a80a6;
   --pink: #ff66aa;
   --pink-2: #ff9ac6;
   --pink-soft: #ff66aa14;
@@ -377,11 +377,11 @@ details.all-objects summary { cursor: pointer; color: var(--muted); font-size: .
 @media (max-width: 620px) {
   /* six nav links do not fit beside the brand on a phone: wrap, and drop the
      version number, which is the least useful thing in the header */
-  /* the nav takes its own row and scrolls sideways rather than wrapping into
-     three lines: six links at 320px are a horizontal list, not a paragraph */
+  /* the nav takes its own row and wraps: a sideways scroller with a hidden
+     scrollbar pushed ask/learn/settings off-screen with no cue at 375px */
   .topbar { flex-wrap: wrap; gap: .1rem 0; padding-bottom: .1rem; }
-  .nav { order: 3; flex: 0 0 100%; width: 100%; flex-wrap: nowrap;
-    gap: .9rem; font-size: .84rem; padding: .1rem 0 .3rem; }
+  .nav { order: 3; flex: 0 0 100%; width: 100%; flex-wrap: wrap;
+    gap: .2rem .9rem; font-size: .84rem; padding: .1rem 0 .3rem; overflow: visible; }
   .ver { display: none; }
   .page-head { align-items: flex-start; }
   .page-head > * { max-width: 100%; }
@@ -414,7 +414,7 @@ button.link.danger:hover { color: var(--red); }
 .note-form textarea { font: inherit; color: var(--text); background: var(--bg2);
   border: 1px solid var(--line); border-radius: 10px; padding: .55rem .7rem;
   resize: vertical; min-height: 2.6rem; }
-.note-form textarea:focus { border-color: var(--pink); outline: none; }
+.note-form textarea:focus { border-color: var(--pink); }
 .note-form-row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
 .note-form-row input[name=tag], .note-form-row input[name=t] { flex: 0 1 14rem;
   min-width: 0; }
@@ -858,6 +858,8 @@ svg.trend .line { fill: none; stroke: var(--cyan); stroke-width: .9;
   animation: trend-draw 900ms cubic-bezier(.3,.7,.2,1) 120ms forwards; }
 svg.trend .dot { fill: var(--cyan); }
 svg.trend .dot.under { fill: var(--gold); }
+svg.trend .dot.thin { fill: var(--muted, #888); opacity: .45; }
+.trend-legend i.thin { background: var(--muted, #888); opacity: .45; }
 .trend-table { max-height: 15rem; overflow-y: auto; margin-top: .9rem;
   border-top: 1px solid var(--line); }
 .trend-table thead th { position: sticky; top: 0; background: var(--bg);
@@ -942,9 +944,10 @@ table.data tr.is-weak td { background: #ff5f6d0d; }
 .card-wrap .card { width: 100%; }
 .card-wrap.is-blocked { opacity: .5; }
 .card-x { position: absolute; top: .45rem; right: .45rem; z-index: 2;
-  opacity: 0; transition: opacity .15s; }
-.card-wrap:hover .card-x, .card-x:focus-visible { opacity: 1; }
-@media (hover: none) { .card-x { opacity: 1; } }
+  opacity: .35; transition: opacity .15s; }
+.card-wrap:hover .card-x, .card-x:focus-within { opacity: 1; }
+@media (hover: none), (any-pointer: coarse) { .card-x { opacity: 1; } }
+.delta { font-size: .8rem; white-space: nowrap; }
 button.x { width: 1.6rem; height: 1.6rem; padding: 0; border-radius: 999px;
   background: #0a0c12cc; border: 1px solid #ffffff33; color: #eef2fa;
   font-size: .9rem; line-height: 1; display: grid; place-items: center; }
@@ -1049,3 +1052,54 @@ pre.adv { background: var(--bg2); border: 1px solid var(--line); border-radius: 
   .pv-list li { grid-template-columns: 52px minmax(0, 1fr); }
   .pv-cover { width: 52px; height: 52px; }
 }
+
+/* digest health (R4): a failing ingest is the headline, not a footnote */
+.health { margin: 0 0 .8rem; padding: .55rem .75rem; border-left: 3px solid var(--gold);
+  background: color-mix(in srgb, var(--gold) 8%, transparent); }
+.health .fineprint { display: block; margin-top: .2rem; overflow-wrap: anywhere; }
+.pending-row { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem;
+  justify-content: space-between; margin-top: .8rem; }
+
+/* weak-spot trend (R5): weekly gap between the worse half and the rest, with
+   its 95 % interval; above the zero line = the weakness still costs misses */
+.wtrend { margin: .35rem 0 .2rem; }
+.wtrend-svg { display: block; max-width: 100%; height: auto; overflow: visible; }
+.wtrend-svg .wt-recent { fill: var(--line); opacity: .35; }
+.wtrend-svg .wt-zero { stroke: var(--muted); stroke-dasharray: 3 3; stroke-width: 1; }
+.wtrend-svg .wt-ci { stroke: var(--muted); stroke-width: 1.4; opacity: .7; }
+.wtrend-svg .wt-line { fill: none; stroke: var(--red); stroke-width: 1.4; }
+.wtrend-svg .wt-dot { fill: var(--red); }
+.wtrend .fineprint { margin: .15rem 0 0; }
+.sr-window { display: flex; flex-wrap: wrap; gap: .4rem .8rem; align-items: center; margin: 0 0 .7rem; }
+.sr-window input { width: 4.5rem; }
+
+/* R6: feed plays wrap the map name instead of pushing trust/open off-screen */
+.tscroll > table.data:has(td.wrap) { min-width: 0; width: 100%; }
+.tscroll > table.data td.wrap { white-space: normal; min-width: 12rem; }
+.tscroll > table.data td.wrap .mods { margin-left: .3rem; }
+.more-plays { margin-top: .5rem; }
+.more-plays > summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
+/* R6: "open in osu!" answers in place; the blacklist undo line */
+.open-msg:not(:empty) { margin-left: .4rem; font-size: .85rem; }
+.undo-note { display: flex; gap: .5rem; align-items: baseline; margin: 0 0 .6rem; }
+/* R6: map progress chart, run navigation */
+.progress-plot { width: 100%; height: auto; display: block; }
+.progress-plot .grid { stroke: var(--line-2); stroke-width: 1; }
+.progress-plot .tick { fill: var(--dim); font-size: 11px; font-family: 'JetBrains Mono', ui-monospace, monospace; }
+.progress-plot .line { fill: none; stroke: var(--pink); stroke-width: 1.5; opacity: .7; }
+.progress-plot .dot { fill: var(--pink); }
+.progress-plot .dot.best { fill: #ffcc22; stroke: #17060f; stroke-width: 1.5; }
+.run-nav { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: center; margin-top: .4rem; }
+.diffname { margin-right: .4rem; }
+
+/* play-next queue: the next entry is the ask, the list is the plan */
+.queue-next { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .6rem;
+  padding: .55rem .7rem; margin: .4rem 0 .6rem; border: 1px solid var(--line);
+  border-radius: 6px; }
+.queue-next .k { text-transform: uppercase; font-size: .72rem; letter-spacing: .06em; color: var(--dim); }
+.queue-list { margin: .2rem 0 .5rem; padding-left: 1.4rem; }
+.queue-list li { padding: .22rem 0; overflow-wrap: anywhere; }
+.queue-list li.played > a:first-child { color: var(--dim); }
+.queue-list .qres { margin: 0 .3rem; }
+.queue-list .qact { white-space: nowrap; margin-left: .3rem; }
+.goal-weeks .pill { margin-right: .2rem; }

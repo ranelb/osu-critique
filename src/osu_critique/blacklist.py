@@ -18,9 +18,10 @@ candidate's ``set_id``; nothing has to be expanded into md5s first.
 from __future__ import annotations
 
 import json
-import os
 from datetime import datetime, timezone
 from pathlib import Path
+
+from .fsutil import write_json_atomic
 
 SIDECAR_VERSION = 1
 SCOPES = ("map", "set")
@@ -69,12 +70,9 @@ def load(outdir) -> dict:
 def save(outdir, doc: dict) -> Path:
     """Write the sidecar atomically (a half-written blacklist is worse than none)."""
     target = path(outdir)
-    target.parent.mkdir(parents=True, exist_ok=True)
     doc = {**_empty(), **{k: doc.get(k) for k in ("maps", "sets")},
            "updated": doc.get("updated") or _now()}
-    tmp = target.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(doc, indent=2) + "\n")
-    os.replace(tmp, target)
+    write_json_atomic(target, doc)
     return target
 
 
