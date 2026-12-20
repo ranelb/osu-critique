@@ -72,6 +72,9 @@ def defaults() -> dict:
         "buckets": list(BUCKETS),
         "goal_plays": 20,
         "goal_focus": 5,
+        # song-select backdrop under "Play next": lazer makes the blur a user
+        # setting (on by default), and so does this page
+        "blur": True,
         "widgets": [{"id": w["id"], "on": True, "window": w["window"]}
                     for w in WIDGETS],
     }
@@ -137,6 +140,7 @@ def normalise(raw) -> dict:
         except (TypeError, ValueError):
             value = base[key]
         base[key] = value if value in choices else base[key]
+    base["blur"] = bool(raw.get("blur", base["blur"]))
     base["widgets"] = _clean_widgets(raw.get("widgets"))
     return base
 
@@ -416,7 +420,53 @@ def library_state(conn) -> dict:
             "no_sr": summary.get("no_sr", 0)}
 
 
-def build(conn, outdir, settings: dict, slop: str | None = None) -> dict:
+#: the group heading per bucket; the reason (the weakness a pick trains) follows
+BUCKET_HEADINGS = {"new": "New", "improver": "Replay and clear"}
+
+
+def pick_groups(recommendations: list, pick: str | None = None) -> dict:
+    """The "Play next" carousel: the selected pick, and the picks grouped by reason.
+
+    A reason is the bucket plus the weakness the pick trains (its evidence
+    label), so "New · long stream runs" and "Replay and clear · long stream
+    runs" are two groups. Groups keep the recommender's order (the first pick
+    of each decides where its group sits), picks keep their order inside a
+    group. ``pick`` is a beatmap md5 from the query string; anything that is
+    not one of the picks selects the first. ``next`` is the pick after the
+    selected one, wrapping, which is what "reroll" moves to: the recommender
+    is deterministic, so a reroll walks the list instead of rolling dice.
+    """
+    recs = list(recommendations or [])
+    if not recs:
+        return {"selected": None, "index": None, "next": None, "groups": []}
+    md5s = [c.get("beatmap_md5") for c in recs]
+    at = md5s.index(pick) if pick in md5s else 0
+    groups: list[dict] = []
+    by_key: dict = {}
+    for i, c in enumerate(recs):
+        evidence = c.get("evidence") or {}
+        reason = evidence.get("label") if isinstance(evidence, dict) else None
+        key = (c.get("bucket"), reason)
+        if key not in by_key:
+            by_key[key] = {
+                "bucket": c.get("bucket"),
+                "heading": BUCKET_HEADINGS.get(c.get("bucket"), "Pick"),
+                "reason": reason or "near your level",
+                "picks": [],
+                "open": False,
+            }
+            groups.append(by_key[key])
+        group = by_key[key]
+        group["picks"].append({"index": i, "selected": i == at, "card": c})
+        if i == at:
+            group["open"] = True
+    return {"selected": recs[at], "index": at,
+            "next": md5s[(at + 1) % len(recs)] if len(recs) > 1 else None,
+            "groups": groups}
+
+
+def build(conn, outdir, settings: dict, slop: str | None = None,
+          pick: str | None = None) -> dict:
     """The whole page context: resolved settings, player, and per-widget data."""
     player = player_for(conn, settings)
     library = library_state(conn)
@@ -449,6 +499,7 @@ def build(conn, outdir, settings: dict, slop: str | None = None) -> dict:
         if data["skills"].get("trends"):
             data["skills"]["trend_plots"] = trend_plots(data["skills"]["trends"])
         data["recommend"] = result
+        data["picks"] = pick_groups(result.get("recommendations"), pick)
     if "goal" in on:
         data["goal"] = weekly_goal(conn, player, settings, data.get("skills") or {})
     return {"player": player, "widgets": enabled(settings), "data": data,

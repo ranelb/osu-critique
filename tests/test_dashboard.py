@@ -655,3 +655,95 @@ def test_a_thin_week_is_marked_and_never_sets_the_median(tmp_path):
     assert t["median"] == pytest.approx(90.0)
     assert t["best"]["accuracy"] == pytest.approx(90.0)
     assert not any(p["under"] for p in thin)
+
+
+# ------------------------------------------------------- lazer redesign ----
+
+def _card(md5, bucket="new", label=None):
+    return {"beatmap_md5": md5, "bucket": bucket,
+            "evidence": {"label": label, "map": "40%", "typical": "20%"} if label else None}
+
+
+def test_pick_groups_group_by_bucket_and_reason_in_order():
+    recs = [_card("a", "new", "streams"), _card("b", "improver", "streams"),
+            _card("c", "new", "streams"), _card("d", "new")]
+    out = dashboard.pick_groups(recs)
+    assert [(g["heading"], g["reason"]) for g in out["groups"]] == [
+        ("New", "streams"), ("Replay and clear", "streams"), ("New", "near your level")]
+    assert [p["card"]["beatmap_md5"] for p in out["groups"][0]["picks"]] == ["a", "c"]
+    assert out["selected"]["beatmap_md5"] == "a" and out["index"] == 0
+    assert [g["open"] for g in out["groups"]] == [True, False, False]
+    assert out["next"] == "b"
+
+
+def test_pick_groups_select_wrap_and_ignore_unknown_picks():
+    recs = [_card("a"), _card("b"), _card("c")]
+    last = dashboard.pick_groups(recs, pick="c")
+    assert last["selected"]["beatmap_md5"] == "c" and last["next"] == "a"
+    assert dashboard.pick_groups(recs, pick="zz")["selected"]["beatmap_md5"] == "a"
+    assert dashboard.pick_groups([_card("a")])["next"] is None
+    assert dashboard.pick_groups([]) == {"selected": None, "index": None,
+                                         "next": None, "groups": []}
+
+
+def test_star_colour_follows_the_game_spectrum():
+    from osu_critique.web.app import star_colour
+    assert star_colour(None) == star_colour(0.0)
+    assert star_colour(0.1) == "#aaaaaa"
+    assert star_colour(4.9) == "#ff4e6f"
+    assert star_colour(20) == "#000000"
+    lo, hi = star_colour(4.0), star_colour(4.5)
+    assert lo != hi and all(len(c) == 7 and c[0] == "#" for c in (lo, hi))
+
+
+def test_section_hue_per_route():
+    from osu_critique.web.app import section_hue
+    assert section_hue("/") == 333
+    assert section_hue("/maps") == section_hue("/map/x") == section_hue("/run/1") == 200
+    assert section_hue("/feed") == 255
+    assert section_hue("/tags") == section_hue("/collections") == 125
+    assert section_hue("/settings") == 320
+
+
+def test_home_sets_the_hue_and_the_nav_reaches_every_section(client):
+    html = client.get("/").text
+    assert '<body style="--hue: 333">' in html
+    for href in ("/", "/maps", "/feed", "/collections", "/tags", "/ask",
+                 "/learn", "/settings"):
+        assert f'href="{href}"' in html
+    assert 'class="ohead"' in html and "since last time" in html
+    assert '<body style="--hue: 200">' in client.get("/maps").text
+
+
+def test_a_pick_in_the_query_string_is_the_selected_one(client):
+    html = client.get(f"/?pick={MAP_NEW}").text
+    assert f'class="twedge-title" href="/map/{MAP_NEW}"' in html
+    assert 'aria-current="true"' in html
+    # an unknown pick falls back to the first instead of failing
+    assert client.get("/?pick=nope").status_code == 200
+
+
+def test_blur_setting_round_trips_and_sharpens_the_backdrop(client, settings_file):
+    assert dashboard.defaults()["blur"] is True
+    assert dashboard.normalise({"blur": False})["blur"] is False
+    assert 'class="pick-bg"' in client.get("/").text
+    data = {"player": "", "stretch": "0.5", "cards": "6", "bucket": ["new", "improver"]}
+    data.update({f"w:{w}": "on" for w in ALL_WIDGETS})
+    client.post("/settings", data=data, follow_redirects=False)
+    assert json.loads(settings_file.read_text())["blur"] is False
+    assert 'class="pick-bg sharp"' in client.get("/").text
+    assert 'name="blur"' in client.get("/settings").text
+
+
+def test_session_and_goal_share_a_row_only_when_adjacent(client, settings_file):
+    assert html_duo(client.get("/").text)
+    doc = dashboard.defaults()
+    order = [w["id"] for w in doc["widgets"]]
+    doc["widgets"].sort(key=lambda w: {"goal": len(order)}.get(w["id"], order.index(w["id"])))
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
+    settings_file.write_text(json.dumps(doc))
+    assert not html_duo(client.get("/").text)
+
+
+def html_duo(html: str) -> bool:
+    return '<div class="duo">' in html

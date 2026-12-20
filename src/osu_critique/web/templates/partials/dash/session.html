@@ -39,6 +39,19 @@
     {% endfor %}
   </section>
 
+  {# One sheared bar per play, oldest on the left: height is accuracy from 60 % up, colour
+     is whether the run beat half its band on misses (grey: no band yet). #}
+  {% if s.runs | length > 1 %}
+  <div class="plays" aria-label="plays in this session, oldest first">
+    {% for r in (s.runs[:30]) | reverse %}
+    {% set m = r.miss.pct if (r.miss and r.miss.pct is number and not r.unscored) else none %}
+    <a href="/run/{{ r.run_id }}" class="{{ 'none' if m is none else ('pos' if m >= 50 else 'neg') }}"
+       style="--h: {{ [4, [100, ((((r.accuracy or 0) - 0.6) * 250) | round(0))] | min] | max }}%"
+       title="{{ r.when[-5:] }} · {{ r.map }} · {{ r.accuracy | pct }}{% if m is not none %} · miss rate beat {{ m | num(0) }}% of its band{% endif %}"><i></i></a>
+    {% endfor %}
+  </div>
+  {% endif %}
+
   <div class="tscroll"><table class="data tight">
     <thead><tr><th>when</th><th>map</th><th>mods</th><th class="num">★</th><th class="num">acc</th>
       <th class="num" title="share of earlier same-band runs this run's timing spread beat">timing</th>

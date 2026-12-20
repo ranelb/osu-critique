@@ -1,83 +1,28 @@
 {% from "partials/gloss.html" import gloss, learn with context %}
 {% from "partials/osu.html" import open_in_osu with context %}
 {% set r = data.recommend %}
-{% macro card(c) %}
-  <article class="rec" title="{{ c.why }}">
-    <a class="rec-cover" href="/map/{{ c.beatmap_md5 }}" tabindex="-1" aria-hidden="true">
-      <img src="/api/cover/{{ c.beatmap_md5 }}?size=card" alt="" loading="lazy">
-      {% if c.sr %}<span class="sr">{{ c.sr | star }}</span>{% endif %}
-    </a>
-    <div class="rec-main">
-      <div class="rec-head">
-        {% if c.aimslop and c.aimslop.tag %}<span class="pill b-slop"
-          title="{{ 'looks like the examples the aimslop model learned from (an in-game osu! collection, not one of the saved filters on /collections): ' ~ c.aimslop.why }}">aimslop {{ c.aimslop.percentile | num(0) }}</span>{% endif %}
-        <a class="rec-title" href="/map/{{ c.beatmap_md5 }}">{{ c.artist }} — {{ c.title }}</a>
-        <span class="rec-ver">[{{ c.version }}]</span>
-      </div>
-      {# The ask first: what to do with this map. Then the one line of evidence
-         about *this* map, not a restatement of the profile. #}
-      <p class="rec-do">
-        {% if c.bucket == 'improver' %}
-        <span class="pill b-improver">replay and clear</span>
-        You have <b>{{ c.best_accuracy | num(1) }}%</b> here at best and
-        <b>{{ c.latest_accuracy | num(1) }}%</b> last time; maps at this
-        difficulty usually go <b>{{ c.band_median_accuracy | num(1) }}%</b> for you.
-        {% else %}
-        <span class="pill b-new">new, play it through</span>
-        Never played. Ranked, so there is a leaderboard score to beat.
-        {% endif %}
-      </p>
-      <p class="rec-why">
-        {% if c.evidence %}
-        Why: it has <span class="over">{{ c.evidence.map }}</span>
-        {{ c.evidence.label }} against <span class="under">{{ c.evidence.typical }}</span>
-        in your typical map, and you miss
-        <span class="over">{{ c.weakness.miss_bad_pct | num(1) }}%</span> on
-        maps like that vs <span class="under">{{ c.weakness.miss_good_pct | num(1) }}%</span>
-        on the rest.
-        {% else %}
-        Why: no weakness showed up in your runs, so this is simply a map near
-        your level.
-        {% endif %}
-      </p>
-      <div class="rec-specs">
-        {% if c.bpm %}<span>{{ c.bpm | num(0) }} BPM</span>{% endif %}
-        <span>{{ c.length }}</span>
-        {% if c.aimslop %}<span title="percentile of your library, by how much this map looks like the examples the aimslop model learned from, an in-game osu! collection ({{ c.aimslop.why or 'no strong feature' }})">slop {{ c.aimslop.percentile | ordinal }} pct</span>{% endif %}
-        {% if c.sr_vs_comfort is not none %}<span title="star rating against your comfort SR">{{ '%+.1f' | format(c.sr_vs_comfort) }}★ vs comfort</span>{% endif %}
-      </div>
-      <div class="rec-act">
-        {% if c.beatmap_id or c.set_id %}
-        {{ open_in_osu(c.beatmap_md5, '/#w-recommend', 'open in osu!') }}
-        {% else %}<span class="osu-open off"
-          title="no online id in this .osu">no online id</span>{% endif %}
-        <a class="open" href="/map/{{ c.beatmap_md5 }}">history</a>
-        {% if c.beatmap_md5 in ((data.queue or {}).queued or []) %}<a class="pill" href="#w-queue">queued</a>
-        {% else %}
-        <form method="post" action="/queue/add">
-          <input type="hidden" name="md5" value="{{ c.beatmap_md5 }}">
-          <input type="hidden" name="why" value="{{ ('replay and clear' if c.bucket == 'improver' else 'new') ~ (': ' ~ c.evidence.label if c.evidence else '') }}">
-          <input type="hidden" name="next" value="/#w-recommend">
-          <button class="link" title="keep this pick in your queue, past the next rebuild">+ queue</button>
-        </form>
-        {% endif %}
-        <form method="post" action="/blacklist">
-          <input type="hidden" name="md5" value="{{ c.beatmap_md5 }}">
-          <input type="hidden" name="next" value="/#w-recommend">
-          <button class="link" name="scope" value="map"
-                  title="never suggest this difficulty">never this map</button>
-          {% if c.set_id %}
-          <input type="hidden" name="set_id" value="{{ c.set_id }}">
-          <button class="link" name="scope" value="set"
-                  title="never suggest this beatmapset">or its set</button>
-          {% endif %}
-        </form>
-      </div>
-    </div>
-  </article>
-{% endmacro %}
-<section class="panel" id="w-recommend">
-  <h2>Play next {{ learn('candidate-gates') }}</h2>
+{% set picks = data.picks or {'groups': [], 'selected': none} %}
+{% set queued = (data.queue or {}).queued or [] %}
+{# Every link keeps the aimslop filter; a pick is selected by its md5. #}
+{% macro href(md5) -%}
+/?pick={{ md5 }}{% if slop_filter %}&amp;slop={{ slop_filter }}{% endif %}#w-recommend
+{%- endmacro %}
+{% macro why_for_queue(c) -%}
+{{ ('replay and clear' if c.bucket == 'improver' else 'new') ~ (': ' ~ c.evidence.label if c.evidence else '') }}
+{%- endmacro %}
+{#- "Play next" is lazer's song select in a card: the selected pick on the
+    left (title wedge, difficulty line, the evidence), the picks on the right as
+    carousel panels grouped by reason, and the footer buttons along the bottom.
+    No script: selecting a panel is a link (?pick=<md5>), reroll walks to the
+    next pick, and every action is the same form the old cards posted. -#}
+<section class="panel pick" id="w-recommend">
+  {% set c = picks.selected %}
+  {% if c %}
+  <div class="pick-bg{{ ' sharp' if settings and not settings.blur }}" aria-hidden="true"
+       style="background-image: url('/api/cover/{{ c.beatmap_md5 }}?size=hero')"></div>
+  {% endif %}
+  <h2>Play next {{ learn('candidate-gates') }}
+    {% if r.recommendations %}<small>{{ r.recommendations | length }} pick{{ '' if r.recommendations | length == 1 else 's' }}, grouped by the weakness each one trains</small>{% endif %}</h2>
   {% if not library.scanned %}
   <p class="fineprint">library: <span class="warn">not scanned</span>, run
     <code>osu-critique library scan</code> to get maps you have never played.</p>
@@ -99,45 +44,166 @@
     <p class="muted">{{ r.notice or 'No ranked maps inside your star band.' }}
       Widen the stretch in <a href="/settings">settings</a>, or scan more maps.</p>
   {% else %}
-    <p class="fineprint">
-      {% if r.basis == 'difficulty-only' %}
-      No material weakness cleared the gate, so these are maps near your level,
-      not maps that train something — the page is not going to invent a
-      weakness to look clever.
-      {% else %}
-      Chosen against your weaknesses below, each inside
-      {{ gloss('comfort-sr') }} {{ r.comfort_sr | num(2) }}★ (−1 to +0.5; the ceiling you have shown, {{ r.skills.ceiling_sr | num(2) }}★, is never a target)
-      ({{ gloss('stretch') }} {{ r.stretch }}). Scores are deterministic; the
-      line under each card is its evidence.
-      {% endif %}
-    </p>
-    <div class="recs">
-    {% for c in r.recommendations[:shown_cards] %}{{ card(c) }}{% endfor %}
-    </div>
-    {% if r.recommendations | length > shown_cards %}
-    <details class="more"><summary>{{ r.recommendations | length - shown_cards }} more picks</summary>
-      <div class="recs">
-      {% for c in r.recommendations[shown_cards:] %}{{ card(c) }}{% endfor %}
+  <div class="ss">
+    {# ------------------------------------------------ the selected pick -- #}
+    <div class="ss-left">
+      <div class="wedge twedge">
+        <div class="twedge-pills">
+          {% if c.status %}<span class="status st-{{ c.status }}">{{ c.status }}</span>{% endif %}
+          <span class="pill rsn {{ 'b-improver' if c.bucket == 'improver' else 'b-new' }}">{{ 'replay and clear' if c.bucket == 'improver' else 'new, play it through' }}</span>
+          {% if c.aimslop and c.aimslop.tag %}<span class="pill b-slop"
+            title="{{ 'looks like the examples the aimslop model learned from (an in-game osu! collection, not one of the saved filters on /collections): ' ~ c.aimslop.why }}">aimslop {{ c.aimslop.percentile | num(0) }}</span>{% endif %}
+        </div>
+        <a class="twedge-title" href="/map/{{ c.beatmap_md5 }}">{{ c.title }}</a>
+        <div class="twedge-artist">{{ c.artist }}</div>
+        <div class="stat-pills">
+          <span class="stat-pill" title="length">◷ {{ c.length }}</span>
+          {% if c.bpm %}<span class="stat-pill" title="beats per minute">♩ {{ c.bpm | num(0) }}</span>{% endif %}
+          {% if c.sr_vs_comfort is not none %}<span class="stat-pill" title="star rating against your comfort SR">{{ '%+.1f' | format(c.sr_vs_comfort) }}★ vs comfort</span>{% endif %}
+          {% if c.aimslop %}<span class="stat-pill" title="percentile of your library, by how much this map looks like the examples the aimslop model learned from, an in-game osu! collection ({{ c.aimslop.why or 'no strong feature' }})">slop {{ c.aimslop.percentile | ordinal }} pct</span>{% endif %}
+        </div>
       </div>
-    </details>
+      <div class="ddisp" style="--dc: {{ c.sr | star_colour }}">
+        <span class="sr-pill">{{ c.sr | num(2) }}</span>
+        <b class="ddisp-ver">{{ c.version }}</b>
+        {% if c.creator %}<span class="ddisp-by">mapped by <b>{{ c.creator }}</b></span>{% endif %}
+      </div>
+      <div class="wedge mwedge">
+        {# The ask first: what to do with this map. Then the one line of evidence
+           about *this* map, not a restatement of the profile. #}
+        <p class="rec-do">
+          {% if c.bucket == 'improver' %}
+          You have <b>{{ c.best_accuracy | num(1) }}%</b> here at best and
+          <b>{{ c.latest_accuracy | num(1) }}%</b> last time; maps at this
+          difficulty usually go <b>{{ c.band_median_accuracy | num(1) }}%</b> for you.
+          {% else %}
+          Never played. Ranked, so there is a leaderboard score to beat.
+          {% endif %}
+        </p>
+        <p class="rec-why">
+          {% if c.evidence %}
+          Why: it has <span class="over">{{ c.evidence.map }}</span>
+          {{ c.evidence.label }} against <span class="under">{{ c.evidence.typical }}</span>
+          in your typical map, and you miss
+          <span class="over">{{ c.weakness.miss_bad_pct | num(1) }}%</span> on
+          maps like that vs <span class="under">{{ c.weakness.miss_good_pct | num(1) }}%</span>
+          on the rest.
+          {% else %}
+          Why: no weakness showed up in your runs, so this is simply a map near
+          your level.
+          {% endif %}
+        </p>
+        <div class="rec-act">
+          <a class="open" href="/map/{{ c.beatmap_md5 }}">history</a>
+          <form method="post" action="/blacklist">
+            <input type="hidden" name="md5" value="{{ c.beatmap_md5 }}">
+            <input type="hidden" name="next" value="/#w-recommend">
+            <button class="link" name="scope" value="map"
+                    title="never suggest this difficulty">never this map</button>
+            {% if c.set_id %}
+            <input type="hidden" name="set_id" value="{{ c.set_id }}">
+            <button class="link" name="scope" value="set"
+                    title="never suggest this beatmapset">or its set</button>
+            {% endif %}
+          </form>
+        </div>
+      </div>
+    </div>
+
+    {# ------------------------------------------------------- the carousel -- #}
+    <div class="carousel" aria-label="picks, grouped by reason">
+      {% for g in picks.groups %}
+      <a class="cp grp{{ ' open' if g.open }}" href="{{ href(g.picks[0].card.beatmap_md5) }}"
+         {% if g.open %}aria-expanded="true"{% endif %}>
+        <span class="cp-chev" aria-hidden="true">{{ '⌄' if g.open else '›' }}</span>
+        <span class="cp-gt">{{ g.heading }} · {{ g.reason }}</span>
+        <span class="cp-cnt">{{ g.picks | length }}</span>
+      </a>
+      {% if g.open %}
+      {% for it in g.picks %}{% set p = it.card %}
+      <a class="cp set{{ ' exp' if it.selected }}" href="{{ href(p.beatmap_md5) }}" title="{{ p.why }}"
+         {% if it.selected %}aria-current="true"{% endif %}>
+        <span class="cp-cov" style="background-image: url('/api/cover/{{ p.beatmap_md5 }}?size=card')"></span>
+        {% if it.selected %}<span class="cp-strip" aria-hidden="true">›</span>{% endif %}
+        <span class="cp-txt">
+          <span class="cp-tt">{{ p.title }}</span>
+          <span class="cp-aa">{{ p.artist }}</span>
+          <span class="cp-bot">
+            {% if p.status %}<span class="status st-{{ p.status }}">{{ p.status }}</span>{% endif %}
+            <span class="dot-sr" style="--dc: {{ p.sr | star_colour }}" title="{{ p.sr | num(2) }}★"></span>
+            {% if p.beatmap_md5 in queued %}<span class="pill">queued</span>{% endif %}
+          </span>
+        </span>
+      </a>
+      {% if it.selected %}
+      <a class="cp diff sel" href="/map/{{ p.beatmap_md5 }}" style="--dc: {{ p.sr | star_colour }}"
+         title="this difficulty's history">
+        <span class="cp-dstrip" aria-hidden="true"></span>
+        <span class="cp-dbody">
+          <span class="cp-dn">{{ p.version }}</span>{% if p.creator %} <span class="cp-by">mapped by {{ p.creator }}</span>{% endif %}
+          <span class="cp-row2"><span class="sr-pill">{{ p.sr | num(2) }}</span>
+            {% if p.bpm %}<span class="cp-by">{{ p.bpm | num(0) }} BPM · {{ p.length }}</span>{% endif %}</span>
+        </span>
+      </a>
+      {% endif %}
+      {% endfor %}
+      {% endif %}
+      {% endfor %}
+    </div>
+  </div>
+
+  {# --------------------------------------------------------- the footer -- #}
+  <div class="ss-foot">
+    <div class="fbs">
+      {% if c.beatmap_md5 in queued %}
+      <a class="fb fa-lime on" href="#w-queue" title="already in your queue"><span class="fb-i" aria-hidden="true">✓</span><span class="fb-t">Queued</span></a>
+      {% else %}
+      <form method="post" action="/queue/add" class="inline">
+        <input type="hidden" name="md5" value="{{ c.beatmap_md5 }}">
+        <input type="hidden" name="why" value="{{ why_for_queue(c) }}">
+        <input type="hidden" name="next" value="{{ href(c.beatmap_md5) | replace('&amp;', '&') }}">
+        <button class="fb fa-lime" title="keep this pick in your queue, past the next rebuild"><span class="fb-i" aria-hidden="true">+</span><span class="fb-t">Queue</span></button>
+      </form>
+      {% endif %}
+      {% if picks.next %}
+      <a class="fb fa-blue" href="{{ href(picks.next) }}" title="the next pick; the list is deterministic, so this walks it rather than rolling dice"><span class="fb-i" aria-hidden="true">⤨</span><span class="fb-t">Reroll</span></a>
+      {% endif %}
+      <a class="fb fa-purple" href="/settings" title="stretch, number of picks, buckets, blur"><span class="fb-i" aria-hidden="true">⚙</span><span class="fb-t">Options</span></a>
+    </div>
+    <span class="ss-meta">pick {{ picks.index + 1 }} of {{ r.recommendations | length }}</span>
+    {% if c.beatmap_id or c.set_id %}
+    {{ open_in_osu(c.beatmap_md5, '/#w-recommend', 'open in osu!', 'disc') }}
+    {% else %}<span class="osu-open disc off" title="no online id in this .osu"><span>no online id</span></span>{% endif %}
+  </div>
+
+  <p class="fineprint">
+    {% if r.basis == 'difficulty-only' %}
+    No material weakness cleared the gate, so these are maps near your level,
+    not maps that train something — the page is not going to invent a
+    weakness to look clever.
+    {% else %}
+    Chosen against your weaknesses below, each inside
+    {{ gloss('comfort-sr') }} {{ r.comfort_sr | num(2) }}★ (−1 to +0.5; the ceiling you have shown, {{ r.skills.ceiling_sr | num(2) }}★, is never a target)
+    ({{ gloss('stretch') }} {{ r.stretch }}). Scores are deterministic.
     {% endif %}
-    <details class="more"><summary>how these were picked</summary>
-      <p class="fineprint">
-        Ranked, approved or loved maps only, no packs, inside
-        {{ gloss('comfort-sr') }} {{ r.comfort_sr | num(2) }}★ (−1 to +0.5)
-        ({{ gloss('stretch') }} {{ r.stretch }}). Pool: {{ r.counts.new }}
-        {{ gloss('new-bucket', 'new') }}, {{ r.counts.improver }}
-        {{ gloss('improver') }}, {{ r.counts.gated }} outside the
-        {{ gloss('candidate-gates', 'gates') }}
-        {%- if r.counts.blocked %}, {{ r.counts.blocked }} {{ gloss('blacklist', 'blacklisted') }}{% endif %}
-        {%- if r.counts.relax_only %}, {{ r.counts.relax_only }} played only in relax{% endif %}
-        {%- if r.counts.no_status %}, {{ r.counts.no_status }} without a ranked/loved status{% endif %}
-        {%- if r.counts.pack %}, {{ r.counts.pack }} packs{% endif %}
-        {%- if r.counts.played_set %}, {{ r.counts.played_set }} from sets you already play{% endif %}.
-        Scores are deterministic.
-        {% if library.scanned %}library: {{ library.maps }} difficulties on disk, every mode{% if library.age_days is not none %}, scanned {{ library.age_days | num(1) }}d ago{% endif %}.{% endif %}
-        <a href="/feed">last digest →</a>
-      </p>
-    </details>
+  </p>
+  <details class="more"><summary>how these were picked</summary>
+    <p class="fineprint">
+      Ranked, approved or loved maps only, no packs, inside
+      {{ gloss('comfort-sr') }} {{ r.comfort_sr | num(2) }}★ (−1 to +0.5)
+      ({{ gloss('stretch') }} {{ r.stretch }}). Pool: {{ r.counts.new }}
+      {{ gloss('new-bucket', 'new') }}, {{ r.counts.improver }}
+      {{ gloss('improver') }}, {{ r.counts.gated }} outside the
+      {{ gloss('candidate-gates', 'gates') }}
+      {%- if r.counts.blocked %}, {{ r.counts.blocked }} {{ gloss('blacklist', 'blacklisted') }}{% endif %}
+      {%- if r.counts.relax_only %}, {{ r.counts.relax_only }} played only in relax{% endif %}
+      {%- if r.counts.no_status %}, {{ r.counts.no_status }} without a ranked/loved status{% endif %}
+      {%- if r.counts.pack %}, {{ r.counts.pack }} packs{% endif %}
+      {%- if r.counts.played_set %}, {{ r.counts.played_set }} from sets you already play{% endif %}.
+      Scores are deterministic.
+      {% if library.scanned %}library: {{ library.maps }} difficulties on disk, every mode{% if library.age_days is not none %}, scanned {{ library.age_days | num(1) }}d ago{% endif %}.{% endif %}
+      <a href="/feed">last digest →</a>
+    </p>
+  </details>
   {% endif %}
 </section>
