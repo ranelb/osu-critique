@@ -695,6 +695,21 @@ def test_feed_hides_digests_with_no_plays(tmp_path):
     assert "1 empty one hidden" in page
 
 
+def test_feed_shows_a_failed_export_even_with_no_plays(tmp_path, monkeypatch):
+    out = build_corpus(tmp_path)
+    from osu_critique import digest, export
+    monkeypatch.setattr(export, "run", lambda **k: {
+        "ok": False, "error": "could not open the osu! database: version 53"})
+    digest.build(outdir=out, since="2999-01-01T00:00:00", ingest_first=False,
+                 export_first=True)
+    page = TestClient(create_app(outdir=out, index_on_boot=False)).get("/feed").text
+    assert "Export from osu! failed" in page
+    assert "version 53" in page
+    assert "export failed</h2>" in page
+    assert "no new scores" not in page and "Nothing new in this window" not in page
+    assert "empty one" not in page
+
+
 def test_nav_links_the_feed(client):
     assert 'href="/feed"' in client.get("/").text
 

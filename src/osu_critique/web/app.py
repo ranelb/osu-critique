@@ -795,15 +795,18 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
     @app.get("/feed", response_class=HTMLResponse)
     def feed(request: Request):
         items = digest.load_digests(out)
-        # "0 plays over 0 maps" says nothing: count them, do not render them.
-        # A newest digest with replays still queued is not empty, it is the news.
-        # only the newest one can still be warning about something
+        # "0 plays over 0 maps" says nothing: count them, do not render them,
+        # unless replays are still queued or the export failed: then the
+        # emptiness is the news. Only the newest digest can still warn about
+        # queued replays.
         for n, i in enumerate(items):
             i["health"] = None if n else digest.live_health(
                 (i["data"] or {}).get("ingest"), out)
+            i["export_error"] = digest.export_error(i["data"] or {})
 
         def _empty(i):
-            return i["data"] and not i["data"].get("n_runs") and not i["health"]
+            return (i["data"] and not i["data"].get("n_runs")
+                    and not i["health"] and not i["export_error"])
 
         n_empty = sum(1 for i in items if _empty(i))
         items = [i for i in items if not _empty(i)]

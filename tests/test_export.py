@@ -100,3 +100,35 @@ def test_status_is_jsonable(monkeypatch, tmp_path):
     assert doc["exports_dir"] == str(tmp_path)
     assert doc["statuses"] == ["<all>"]
     assert doc["manifest_version"].startswith("v")
+
+
+_SUMMARY = "Exported {} score replays from 3 beatmaps to /tmp/x\\n"
+_UNABLE = "Unable to export score replay a.osr :: Unable to open file: ab :: {}\\n"
+
+
+@pytest.mark.parametrize("printed, reason", [
+    # what 2.8.0 prints, with exit 0, against a newer database
+    ("Error opening database: Provided schema version 52 does not equal last "
+     "set version 53.\\nPress any key to exit.\\n", "schema version 52"),
+    ("Select operation: ", "without finishing"),
+    (_UNABLE.format("Read-only file system") * 2 + _SUMMARY.format("0/2"),
+     "Read-only file system"),
+    (_UNABLE.format("already exists") * 2 + _SUMMARY.format("0/2"), None),
+    (_UNABLE.format("Read-only file system") + _SUMMARY.format("1/2"), None),
+    (_SUMMARY.format("0/0"), None),
+])
+def test_a_run_that_exported_nothing_it_should_have_is_not_ok(
+        tmp_path, monkeypatch, printed, reason):
+    fake = tmp_path / "BeatmapExporterCLI"
+    fake.write_text(f"#!/bin/sh\nprintf '{printed}'\n")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(export, "enabled", lambda: True)
+    monkeypatch.setattr(export, "binary_path", lambda: fake)
+    monkeypatch.setattr(export, "statuses", lambda: [])
+    monkeypatch.setattr("osu_critique.config.lazer_exports", lambda: tmp_path)
+    result = export.run(timeout=20)
+    assert result["ok"] is (reason is None)
+    if reason:
+        assert reason in result["error"]
+    else:
+        assert "error" not in result

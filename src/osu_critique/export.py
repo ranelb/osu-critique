@@ -215,6 +215,32 @@ def plan_input(filter_statuses=None) -> bytes:
 _EXPORTED_RE = re.compile(
     r"Exported (\d+)/(\d+) score replays from (\d+) beatmaps to (.+)")
 _EXISTS_RE = re.compile(r"already exists")
+_DB_ERROR_RE = re.compile(r"Error opening database: *([^\r\n\x1b]+)")
+_UNABLE_RE = re.compile(r"Unable to export score replay [^\r\n\x1b]*")
+
+
+def _failure(code: int, output: str) -> str | None:
+    """Why a finished exporter run failed, or None.
+
+    The exit code alone says nothing: a database the exporter cannot open
+    still ends in exit 0, so a run that worked is one that printed its summary.
+    """
+    db = _DB_ERROR_RE.search(output)
+    if db:
+        return (f"BeatmapExporter could not open the osu! database: "
+                f"{db.group(1).strip()} If osu! was updated recently, run "
+                f"`osu-critique export --install`.")
+    summary = _EXPORTED_RE.search(output)
+    if code != 0 or not summary:
+        return (f"BeatmapExporter stopped without finishing the export "
+                f"(exit code {code}).")
+    exported, total = int(summary.group(1)), int(summary.group(2))
+    broken = [line for line in _UNABLE_RE.findall(output)
+              if not _EXISTS_RE.search(line)]
+    if total and not exported and len(broken) >= total:
+        return (f"BeatmapExporter could not export any of {total} replays: "
+                f"{broken[0].rsplit(' :: ', 1)[-1].strip()}")
+    return None
 
 
 def _run_posix(binary: Path, script: bytes, timeout: float) -> tuple[int, str]:
@@ -288,8 +314,9 @@ def run(filter_statuses=None, timeout: float | None = None,
         code, output = _run_windows(binary, script, timeout)
     else:
         code, output = _run_posix(binary, script, timeout)
+    error = _failure(code, output)
     result = {
-        "ok": code == 0,
+        "ok": error is None,
         "seconds": round(time.time() - started, 1),
         "exit_code": code,
         "exported": 0,
@@ -300,6 +327,8 @@ def run(filter_statuses=None, timeout: float | None = None,
         "pruned": [],
         "already_present": len(_EXISTS_RE.findall(output)),
     }
+    if error:
+        result["error"] = error
     match = _EXPORTED_RE.search(output)
     if match:
         result.update(exported=int(match.group(1)), total=int(match.group(2)),

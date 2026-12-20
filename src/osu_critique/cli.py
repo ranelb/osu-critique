@@ -116,6 +116,8 @@ def cmd_export(args):
             return 2
         if args.json:
             print(json.dumps(result, indent=2))
+        elif not result["ok"]:
+            print(f"error: {result['error']}", file=sys.stderr)
         else:
             print(f"export: {result['exported']} new of {result['total']} score "
                   f"replays ({result['beatmaps']} beatmaps) in {result['seconds']}s")
