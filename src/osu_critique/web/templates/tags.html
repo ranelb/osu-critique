@@ -1,13 +1,15 @@
 {% extends "base.html" %}
 {% block title %}tags · osu-critique{% endblock %}
+{% from "partials/gloss.html" import gloss with context %}
 {% block body %}
 <section class="page-head">
   <div>
     <h1>tags <span class="count">{{ tags | length }}</span></h1>
-    <p class="muted">Per-map values the saved filters select on. A tag is a percentile
-      inside <em>your</em> library ({{ library_maps }} standard maps); the flag is that
-      percentile at or above the tag's threshold. Read-only: refresh with
-      <code>osu-critique tags refresh</code>.</p>
+    <p class="muted">Do the maps a tag flags cost you more misses than the rest, and is
+      that changing? Each row splits your runs{% if mine.player %} ({{ mine.player }},
+      {{ mine.n_runs or 0 }} runs on scanned maps){% endif %} into maps the tag flags and
+      maps it does not, and compares their
+      {{ gloss('band-corrected-miss-rate', 'band-corrected miss rate') }}, week by week.</p>
   </div>
 </section>
 
@@ -17,12 +19,52 @@
   registry changed since. Run <code>osu-critique tags refresh</code>.</p>
 {% endif %}
 {% if small_library %}
-<p class="fineprint">Only {{ library_maps }} standard maps: percentiles rank a handful of
+<p class="fineprint">Only {{ library_maps }} osu!standard difficulties: percentiles rank a handful of
   maps, not a library.</p>
 {% endif %}
 
-<section class="panel">
-  <table class="data">
+<section class="panel" id="tags-mine">
+  {% if not mine.tags %}
+  <p class="muted">No runs to split yet: this needs runs on scanned maps and a
+    <code>osu-critique tags refresh</code>.</p>
+  {% else %}
+  <div class="tscroll"><table class="data">
+    <thead><tr><th>tag</th><th class="num">your runs (flagged / rest)</th>
+      <th class="num">misses (flagged / rest)</th>
+      <th class="num">{{ gloss('weakness-trend', 'gap') }}, all runs</th>
+      <th>last {{ (mine.tags.values() | first).weeks | length }} weeks</th><th>trend</th></tr></thead>
+    <tbody>
+    {% for t in tags if t.id in mine.tags %}
+      {% set g = mine.tags[t.id] %}{% set p = plots.get(t.id) %}
+      <tr>
+        <td><a href="/tags/{{ t.id }}">{{ t.title }}</a></td>
+        <td class="num">{{ g.total.n_bad }} / {{ g.total.n_good }}
+          <span class="muted">({{ g.total.maps_bad }} / {{ g.total.maps_good }} maps)</span></td>
+        <td class="num">{{ g.miss_flagged_pct | num(2) }}% / {{ g.miss_rest_pct | num(2) }}%</td>
+        <td class="num">{% if g.total.gap_pp is not none %}{{ '%+.2f' | format(g.total.gap_pp) }} ± {{ g.total.ci_pp | num(2) }} pp{% else %}—{% endif %}</td>
+        <td>{% if p %}{% include "partials/trend_svg.html" %}{% endif %}</td>
+        <td>{% if g.direction %}<b class="{{ 'neg' if g.direction == 'up' else 'pos' }}">{{ g.verdict }}</b>{% else %}<span class="muted">{{ g.verdict }}</span>{% endif %}
+          {% if g.change_pp is not none %}<span class="muted">({{ '%+.2f' | format(g.change_pp) }} ± {{ g.change_ci_pp | num(2) }} pp)</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="fineprint">Gap = flagged minus the rest, in band-corrected percentage points,
+    with a 95 % interval built from per-map averages (runs on one map are not
+    independent). The raw miss rates beside it are not corrected for star rating:
+    flagged maps are often harder, which is the whole reason for the correction. The
+    trend compares the last {{ (mine.tags.values() | first).recent_weeks }} weeks with
+    everything before and only names a direction when the interval excludes zero.</p>
+  {% endif %}
+</section>
+
+<details class="panel fold">
+  <summary><span class="st">The library side</span>
+    <span class="peek">{{ library_maps }} osu!standard difficulties; how many each tag flags (by construction about a quarter)</span></summary>
+  <p class="muted">A tag is a percentile inside <em>your</em> library
+    ({{ library_maps }} osu!standard difficulties); the flag is that percentile at or above the tag's threshold.
+    Refresh with <code>osu-critique tags refresh</code>.</p>
+  <div class="tscroll"><table class="data">
     <thead><tr><th>tag</th><th>kind</th><th class="num">scored</th><th class="num">flagged</th>
       <th class="num">flag at</th><th>distribution</th></tr></thead>
     <tbody>
@@ -38,9 +80,9 @@
       </tr>
     {% endfor %}
     </tbody>
-  </table>
+  </table></div>
   <p class="fineprint">Rule: a bool tag is always a percentile threshold, never a raw
     cut-off, so it moves with the library. Override thresholds in
     <code>out/filters/tags.json</code>; see <code>docs/tags.md</code>.</p>
-</section>
+</details>
 {% endblock %}

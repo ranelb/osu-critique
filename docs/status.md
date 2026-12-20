@@ -6,17 +6,19 @@ split answers "how much of my practice is on pp-eligible maps", and it cannot be
 read from the replay or the `.osu` alone.
 
 ```sh
-osu-critique status out/ [--player NAME]
+osu-critique status out/ [--player NAME] [--refresh]
 ```
 
 The map's online `BeatmapID` is parsed from the `.osu` `[Metadata]` (most played
 maps carry one), then the IDs are batch-queried with osu! API v2
-client-credentials — the same pair as `profile` (`osu_client_id` /
+client-credentials (only with `--refresh`) — the same pair as `profile` (`osu_client_id` /
 `osu_client_secret`, or `OSU_CLIENT_ID` / `OSU_CLIENT_SECRET`). No network is
 touched without credentials; the command says so and exits instead of skipping.
 
 Results cache to `out/beatmap_status.json` (`{beatmap_id: {status, stars,
-set_id, ranked}}`), so later runs are offline.
+set_id, ranked}}`). **The cache is the default**: a plain `status` reads it and
+touches no network, then says how many maps it has no status for. `--refresh`
+asks the API for those (and needs the credentials above).
 
 ## Two things the first parser got wrong
 

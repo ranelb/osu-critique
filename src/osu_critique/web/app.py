@@ -11,6 +11,8 @@ the history. See ``docs/web.md``.
 from __future__ import annotations
 
 import hashlib
+import math
+import re
 import json
 import queue
 import shlex
@@ -31,7 +33,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .. import (__version__, annotations, answers, blacklist, coach,
                 collection_export, covers, critiques, dashboard, digest, filters,
-                index, markdown, recommend, scope, tags)
+                index, labels, markdown, playqueue, recommend, scope, tags)
 from ..config import outdir as default_outdir
 from . import builder, collections_page, data, glossary, icons
 
@@ -163,8 +165,20 @@ def _launch_uri(uri: str, exec_line: str | None = None) -> tuple[bool, str]:
             return False, stderr.splitlines()[-1][:200]
     return False, "no launcher could be started"
 
+def _pinned(conn) -> str | None:
+    """The player every per-map figure is about: the dashboard pin, else the
+    most-run player. Another player's replay is never "your best"."""
+    try:
+        return dashboard.player_for(conn, dashboard.load())
+    except Exception:          # an unreadable settings file must not 500 a page
+        return None
+
+
 def _with_flag(url: str, flag: str) -> str:
-    return f"{url}{'&' if '?' in url else '?'}{flag}"
+    """``url`` plus a query flag, put before any ``#fragment`` (after it, the
+    browser keeps it in the fragment and the server never sees it)."""
+    base, hash_, frag = url.partition("#")
+    return f"{base}{'&' if '?' in base else '?'}{flag}{hash_}{frag}"
 
 
 # ------------------------------------------------------------------ filters --
@@ -177,14 +191,38 @@ def num(value, digits: int = 1, dash: str = "—") -> str:
     return dash if value is None else f"{value:.{digits}f}"
 
 
+def ordinal(value) -> str:
+    """``1st``/``2nd``/``11th``/``81st`` for a number, ``—`` for None."""
+    if value is None:
+        return "—"
+    n = int(round(value))
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
 def star(value) -> str:
     return "—" if value is None else f"{value:.1f}★"
 
 
 def when(value) -> str:
+    """An app-own stamp (``created`` …): naive is local already, an offset is
+    converted. For ``played_at`` (naive UTC) use ``played``."""
     if not value:
         return "—"
-    return value[:16].replace("T", " ")
+    from datetime import datetime
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return str(value)[:16].replace("T", " ")
+    if dt.tzinfo is not None:
+        dt = dt.astimezone().replace(tzinfo=None)
+    return dt.strftime("%Y-%m-%d %H:%M")
+
+
+def played(value) -> str:
+    """A ``played_at`` (naive UTC) in local time."""
+    from .. import timeutil
+    return timeutil.play_label(value) or "—"
 
 
 def ago(value) -> str:
@@ -241,6 +279,15 @@ def mmss(ms) -> str:
 
 # --------------------------------------------------------------------- app ----
 
+def _float_or(raw: str, default):
+    """A query-string number, or ``default`` when blank or not a finite number."""
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return v if math.isfinite(v) else default
+
+
 def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
     out = Path(outdir or default_outdir())
 
@@ -256,9 +303,10 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     templates = Jinja2Templates(directory=TEMPLATES)
-    templates.env.filters.update(pct=pct, num=num, star=star, when=when, ago=ago,
+    templates.env.filters.update(pct=pct, num=num, star=star, ordinal=ordinal, when=when, played=played, ago=ago,
                                  clock=clock, mmss=mmss, ts=ts,
-                                 fmt_t=annotations.fmt_time, md=markdown.render)
+                                 fmt_t=annotations.fmt_time, md=markdown.render,
+                                 label=labels.name, label_anchor=labels.anchor)
     # Static assets are busted by their own fingerprint, not the release number:
     # editing style.css and reloading used to show the old file, which reads as
     # a CSS bug. Two runs of the same build with an edited file now differ.
@@ -289,20 +337,41 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
     # ------------------------------------------------------------- pages --
 
     @app.get("/", response_class=HTMLResponse)
-    def home(request: Request, open: str | None = None, slop: str | None = None):
-        conn = index.open_readonly(out)
-        if conn is None:
-            return render("empty.html", request)
-        try:
+    def home(request: Request, open: str | None = None, slop: str | None = None,
+             hidden: str | None = None, queued: str | None = None):
+        with index.readonly(out) as conn:
+            if conn is None:
+                return render("empty.html", request)
             settings = dashboard.load()
             slop = slop if slop in recommend.SLOP_FILTERS else None
             page = dashboard.build(conn, out, settings, slop=slop)
             page["slop_filter"] = slop
             page["toc"] = dashboard.toc(page)
             page["blacklist"] = blacklist.load(out)
-        finally:
-            conn.close()
-        return render("dashboard.html", request, open_note=open, **page)
+            page["undo"] = _undo_hidden(conn, hidden)
+        # the note after "+ queue"; a fixed vocabulary, never the raw parameter
+        queued = queued if queued in ("added", "already", "full") else None
+        return render("dashboard.html", request, open_note=open,
+                      queued_note=queued, **page)
+
+    def _undo_hidden(conn, hidden: str | None) -> dict | None:
+        """``{"md5"|"set_id", "name"}`` for the undo line after a ×, or None.
+
+        The value comes from the query string, so it is parsed strictly: a
+        32-hex md5 or an integer set id, nothing else reaches the form."""
+        kind, _, value = (hidden or "").partition(":")
+        if kind == "map" and re.fullmatch(r"[0-9a-f]{32}", value):
+            row = conn.execute("SELECT artist, title, version FROM library_beatmaps "
+                               "WHERE beatmap_md5 = ?", (value,)).fetchone()
+            name = (f"{row['artist']} — {row['title']} [{row['version']}]"
+                    if row else value[:8])
+            return {"md5": value, "name": name}
+        if kind == "set" and value.isdigit():
+            row = conn.execute("SELECT artist, title FROM library_beatmaps "
+                               "WHERE set_id = ? LIMIT 1", (int(value),)).fetchone()
+            name = f"{row['artist']} — {row['title']}" if row else f"set {value}"
+            return {"set_id": int(value), "name": f"every difficulty of {name}"}
+        return None
 
     @app.get("/learn", response_class=HTMLResponse)
     def learn(request: Request):
@@ -313,15 +382,12 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
     def maps(request: Request, q: str | None = None,
              sort: str = "recent", status: str | None = None,
              trust: str | None = None, offset: int = 0):
-        conn = index.open_readonly(out)
-        if conn is None:
-            return render("empty.html", request)
-        try:
+        with index.readonly(out) as conn:
+            if conn is None:
+                return render("empty.html", request)
             page = data.list_maps(conn, q=q, sort=sort, status=status,
                                   trust_only=(trust == "ok"),
-                                  offset=max(0, offset))
-        finally:
-            conn.close()
+                                  offset=max(0, offset), player=_pinned(conn))
         blocked = blacklist.load(out)
         return render("maps.html", request, **page, q=q or "",
                       status=status or "", trust=trust or "",
@@ -333,43 +399,49 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
 
     @app.get("/tags", response_class=HTMLResponse)
     def tags_page(request: Request):
-        conn = index.open_readonly(out)
-        if conn is None:
-            return render("empty.html", request)
-        try:
-            page = tags.status(conn, out)
-            for t in page["tags"]:
-                t["dist"] = tags.distribution(conn, t["id"])
-                t["peak"] = max([b["n"] for b in t["dist"]["bins"]] or [0]) or 1
-        except ValueError as exc:               # a bad out/filters/tags.json
-            return render("error.html", request, status_code=500, code=500,
-                          detail=str(exc))
-        finally:
-            conn.close()
+        with index.readonly(out) as conn:
+            if conn is None:
+                return render("empty.html", request)
+            try:
+                page = tags.status(conn, out)
+                for t in page["tags"]:
+                    t["dist"] = tags.distribution(conn, t["id"])
+                    t["peak"] = max([b["n"] for b in t["dist"]["bins"]] or [0]) or 1
+                page["mine"] = tags.player_view(
+                    conn, dashboard.player_for(conn, dashboard.load()))
+                page["plots"] = dashboard.trend_plots(list(page["mine"]["tags"].values()))
+            except ValueError as exc:               # a bad out/filters/tags.json
+                return render("error.html", request, status_code=500, code=500,
+                              detail=str(exc))
         return render("tags.html", request, **page)
 
     @app.get("/tags/{tag_id}", response_class=HTMLResponse)
-    def tag_page(request: Request, tag_id: str):
+    def tag_page(request: Request, tag_id: str, sr_min: str = "", sr_max: str = ""):
         if tag_id not in tags.REGISTRY:
             raise HTTPException(status_code=404, detail="no such tag")
-        conn = index.open_readonly(out)
-        if conn is None:
-            return render("empty.html", request)
-        try:
-            page = tags.status(conn, out)
-            info = next(t for t in page["tags"] if t["id"] == tag_id)
-            dist = tags.distribution(conn, tag_id)
-            top = tags.top_maps(conn, tag_id, limit=25)
-        except ValueError as exc:
-            return render("error.html", request, status_code=500, code=500,
-                          detail=str(exc))
-        finally:
-            conn.close()
+        with index.readonly(out) as conn:
+            if conn is None:
+                return render("empty.html", request)
+            try:
+                page = tags.status(conn, out)
+                info = next(t for t in page["tags"] if t["id"] == tag_id)
+                dist = tags.distribution(conn, tag_id)
+                player = dashboard.player_for(conn, dashboard.load())
+                low, high = tags.sr_window(conn, player)
+                low, high = _float_or(sr_min, low), _float_or(sr_max, high)
+                top = tags.top_maps(conn, tag_id, limit=25, sr_min=low, sr_max=high)
+                mine = tags.player_view(conn, player, tag_ids={tag_id})
+                g = mine["tags"].get(tag_id)
+                plot = dashboard.trend_plots([g]).get(tag_id) if g else None
+            except ValueError as exc:
+                return render("error.html", request, status_code=500, code=500,
+                              detail=str(exc))
         return render("tag.html", request, tag=info, dist=dist, top=top,
                       peak=max([b["n"] for b in dist["bins"]] or [0]) or 1,
                       stale=page["stale"], library_maps=page["library_maps"],
                       refreshed_at=page["refreshed_at"],
-                      small_library=page["small_library"])
+                      small_library=page["small_library"],
+                      sr_min=low, sr_max=high, mine=g, plot=plot, player=player)
 
     # ------------------------------------------------------- collections --
 
@@ -426,11 +498,10 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
                       status_code: int = 200, error: str | None = None,
                       notes: dict | None = None):
         saved = _saved_doc(cid)
-        conn = index.open_readonly(out)
-        if conn is None:
-            return render("empty.html", request)
-        notes = notes or {}
-        try:
+        with index.readonly(out) as conn:
+            if conn is None:
+                return render("empty.html", request)
+            notes = notes or {}
             st, flt, sort, err = _resolve(form, cid, saved, from_form)
             error = error or err
             player = dashboard.player_for(conn, dashboard.load())
@@ -442,8 +513,6 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
                     error = res["error"]
                     res = None
             library = dashboard.library_state(conn)
-        finally:
-            conn.close()
         dirty = saved is None or (from_form and (
             st["name"] != (saved["name"] if saved_has_name(saved) else "")
             or sort != "%s:%s" % filters.parse_sort(saved["sort"])
@@ -466,15 +535,12 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
 
     @app.get("/collections", response_class=HTMLResponse)
     def collections_list(request: Request):
-        conn = index.open_readonly(out)
-        if conn is None:
-            return render("empty.html", request)
-        try:
+        with index.readonly(out) as conn:
+            if conn is None:
+                return render("empty.html", request)
             player = dashboard.player_for(conn, dashboard.load())
             rows = collections_page.saved_rows(conn, out, player)
             library = dashboard.library_state(conn)
-        finally:
-            conn.close()
         return render("collections.html", request, rows=rows, library=library,
                       last_export=collections_page.last_export(out))
 
@@ -524,10 +590,9 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
     @app.post("/collections/{cid}/export")
     async def collection_export_run(request: Request, cid: str):
         _saved_doc(cid)
-        conn = index.open_readonly(out)
-        if conn is None:
-            return render("empty.html", request)
-        try:
+        with index.readonly(out) as conn:
+            if conn is None:
+                return render("empty.html", request)
             player = dashboard.player_for(conn, dashboard.load())
             ids = collections_page.carried_ids(out, cid)
             err = None
@@ -535,8 +600,6 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
                 _pl, folder = collection_export.run(conn, out, ids, player=player)
             except collection_export.ExportError as exc:
                 err = str(exc)
-        finally:
-            conn.close()
         if err:
             return _builder_page(request, cid, {}, from_form=False,
                                  status_code=400, error=err)
@@ -549,17 +612,13 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
     @app.get("/settings", response_class=HTMLResponse)
     def settings_page(request: Request, saved: int = 0):
         settings = dashboard.load()
-        conn = index.open_readonly(out)
         blocked = blacklist.load(out)
         player = None
         library = {"scanned": False, "maps": 0, "age_days": None}
-        try:
+        with index.readonly(out) as conn:
             if conn is not None:
                 player = dashboard.player_for(conn, settings)
                 library = dashboard.library_state(conn)
-        finally:
-            if conn is not None:
-                conn.close()
         from .. import config as config_mod
         from ..config import lazer_exports, lazer_files, maps_dir, replays_dir
         paths = {
@@ -570,13 +629,17 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
             "lazer_exports": str(lazer_exports()),
             "maps": str(maps_dir()),
             "replays": str(replays_dir()),
-            "bind": f"{config_mod.get('web.host', 'OSU_WEB_HOST', '0.0.0.0')}:"
-                    f"{config_mod.get('web.port', 'OSU_WEB_PORT', 8765)}",
+            # the address this process listens on, not what the config would pick
+            "bind": getattr(request.app.state, "bind", None) or (
+                f"{config_mod.get('web.host', 'OSU_WEB_HOST', '0.0.0.0')}:"
+                f"{config_mod.get('web.port', 'OSU_WEB_PORT', 8765)} (configured)"),
         }
         return render("settings.html", request, settings=settings,
                       player=player, library=library, blocked=blocked, paths=paths,
                       widgets=dashboard.WIDGETS, stretch_choices=dashboard.STRETCH_CHOICES,
                       card_choices=dashboard.CARD_CHOICES, buckets=dashboard.BUCKETS,
+                      goal_play_choices=dashboard.GOAL_PLAY_CHOICES,
+                      goal_focus_choices=dashboard.GOAL_FOCUS_CHOICES,
                       saved=bool(saved))
 
     @app.post("/settings")
@@ -612,6 +675,8 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
             "stretch": form.get("stretch", current["stretch"]),
             "cards": form.get("cards", current["cards"]),
             "buckets": form.getlist("bucket"),
+            "goal_plays": form.get("goal_plays", current["goal_plays"]),
+            "goal_focus": form.get("goal_focus", current["goal_focus"]),
             "widgets": widgets,
         }
         dashboard.save(raw)
@@ -632,19 +697,25 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
         form = await request.form()
         md5 = str(form.get("md5") or "")
         next_url = str(form.get("next") or "/")
-        conn = index.open_readonly(out)
+        if form.get("requeue") and playqueue.valid_md5(md5):
+            # "retry" on a played queue entry: what follows is a fresh try
+            playqueue.requeue(out, md5)
         target = None
-        if conn is not None:
-            try:
+        with index.readonly(out) as conn:
+            if conn is not None:
                 target = _game_uri(conn, md5)
-            finally:
-                conn.close()
         if target is None:
-            return _redirect(_with_flag(next_url, "open=no-id"))
-        ok, reason = _launch_uri(target, _handler_exec())
-        if not ok:
-            print(f"[open] {target}: {reason}", file=sys.stderr)
-        return _redirect(_with_flag(next_url, "open=ok" if ok else "open=error"))
+            note = "no-id"
+        else:
+            ok, reason = _launch_uri(target, _handler_exec())
+            if not ok:
+                print(f"[open] {target}: {reason}", file=sys.stderr)
+            note = "ok" if ok else "error"
+        if request.headers.get("hx-request"):
+            # htmx: answer next to the button. No redirect, so the page is not
+            # rebuilt and the launch is not mistaken for a fresh showing
+            return render("partials/open_note.html", request, open_note=note)
+        return _redirect(_with_flag(next_url, f"open={note}"))
 
     @app.post("/blacklist")
     async def blacklist_add(request: Request):
@@ -652,10 +723,16 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
         scope = str(form.get("scope") or "map")
         if scope == "set" and form.get("set_id"):
             blacklist.add_set(out, int(form.get("set_id")))
+            hidden = f"set:{int(form.get('set_id'))}"
         elif form.get("md5"):
             blacklist.add_map(out, str(form.get("md5")))
+            hidden = f"map:{form.get('md5')}"
+        else:
+            hidden = None
         _mirror_blacklist()
-        return _redirect(str(form.get("next") or "/settings"))
+        next_url = str(form.get("next") or "/settings")
+        # the dashboard offers an undo for what was just hidden
+        return _redirect(_with_flag(next_url, f"hidden={hidden}") if hidden else next_url)
 
     @app.post("/blacklist/remove")
     async def blacklist_remove(request: Request):
@@ -666,6 +743,44 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
             blacklist.remove_set(out, int(form.get("set_id")))
         _mirror_blacklist()
         return _redirect(str(form.get("next") or "/settings"))
+
+    # ------------------------------------------------------------ queue --
+
+    @app.post("/queue/add")
+    async def queue_add(request: Request):
+        form = await request.form()
+        md5 = str(form.get("md5") or "")
+        if not playqueue.valid_md5(md5):
+            raise HTTPException(status_code=400, detail="not a beatmap md5")
+        added = playqueue.add(out, md5, str(form.get("why") or ""))
+        note = "added" if added else ("full" if len(playqueue.load(out)) >= playqueue.MAX_ITEMS
+                                      else "already")
+        next_url = str(form.get("next") or "/#w-queue")
+        if not next_url.startswith("/") or next_url.startswith("//"):
+            next_url = "/#w-queue"           # checked before the flag goes on
+        return _redirect(_with_flag(next_url, f"queued={note}"))
+
+    @app.post("/queue/{action}")
+    async def queue_edit(request: Request, action: str):
+        form = await request.form()
+        md5 = str(form.get("md5") or "")
+        if action == "clear":
+            with index.readonly(out) as conn:
+                if conn is not None:
+                    player = dashboard.player_for(conn, dashboard.load())
+                    playqueue.clear_played(out, conn, player)
+        elif action in ("remove", "up", "top", "requeue"):
+            if not playqueue.valid_md5(md5):
+                raise HTTPException(status_code=400, detail="not a beatmap md5")
+            if action == "remove":
+                playqueue.remove(out, md5)
+            elif action == "requeue":
+                playqueue.requeue(out, md5)
+            else:
+                playqueue.move(out, md5, action)
+        else:
+            raise HTTPException(status_code=404, detail="no such queue action")
+        return _redirect(str(form.get("next") or "/#w-queue"))
 
     def _mirror_blacklist():
         try:
@@ -680,23 +795,30 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
     @app.get("/feed", response_class=HTMLResponse)
     def feed(request: Request):
         items = digest.load_digests(out)
-        # "0 plays over 0 maps" says nothing: count them, do not render them
-        n_empty = sum(1 for i in items if i["data"] and not i["data"].get("n_runs"))
-        items = [i for i in items
-                 if not (i["data"] and not i["data"].get("n_runs"))]
+        # "0 plays over 0 maps" says nothing: count them, do not render them.
+        # A digest whose ingest lost replays is not empty, it is the news.
+        for i in items:
+            i["health"] = digest.health_line((i["data"] or {}).get("ingest"))
+
+        def _empty(i):
+            return i["data"] and not i["data"].get("n_runs") and not i["health"]
+
+        n_empty = sum(1 for i in items if _empty(i))
+        items = [i for i in items if not _empty(i)]
         marker, _epoch = digest.last_digest(out)
-        conn = index.open_readonly(out)
+        # "new" means plays no digest has covered yet: the newest play a digest
+        # saw, not when it ran (replays analysed by hand after a digest ran are
+        # still new to the feed)
+        marker = (digest.last_window(out) or {}).get("played_at") or marker
         n_new = 0
-        if conn is not None:
-            try:
+        with index.readonly(out) as conn:
+            if conn is not None:
                 sql = "SELECT COUNT(*) FROM runs"
                 args = ()
                 if marker:
                     sql += " WHERE played_at > ?"
                     args = (marker,)
                 n_new = conn.execute(sql, args).fetchone()[0]
-            finally:
-                conn.close()
         from datetime import datetime
         toc = [{"id": f"digest-{i}",
                 "label": datetime.fromtimestamp(item["mtime"]).strftime("%d %b %H:%M"),
@@ -711,13 +833,11 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
 
     @app.get("/map/{beatmap_md5}", response_class=HTMLResponse)
     def map_page(request: Request, beatmap_md5: str, sort: str = "played_at"):
-        conn = index.open_readonly(out)
-        if conn is None:
-            return render("empty.html", request)
-        try:
-            page = data.map_page(conn, beatmap_md5, sort=sort)
-        finally:
-            conn.close()
+        with index.readonly(out) as conn:
+            if conn is None:
+                return render("empty.html", request)
+            page = data.map_page(conn, beatmap_md5, sort=sort,
+                                  player=_pinned(conn))
         if page is None:
             raise HTTPException(status_code=404, detail="no such beatmap")
         page["notes"] = annotations.for_map(out, beatmap_md5)
@@ -725,30 +845,28 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
         page["blocked_maps"] = set(blocked["maps"])
         page["blocked_sets"] = set(blocked["sets"])
         page["toc"] = data.map_toc(page)
+        page["in_queue"] = any(i["md5"] == beatmap_md5 for i in playqueue.load(out))
         return render("map.html", request, **page)
 
     @app.get("/map/{beatmap_md5}/attempts", response_class=HTMLResponse)
     def map_attempts(request: Request, beatmap_md5: str, sort: str = "played_at"):
-        conn = index.open_readonly(out)
-        if conn is None:
-            raise HTTPException(status_code=404, detail="no index")
-        try:
-            page = data.map_page(conn, beatmap_md5, sort=sort)
-        finally:
-            conn.close()
+        with index.readonly(out) as conn:
+            if conn is None:
+                raise HTTPException(status_code=404, detail="no index")
+            page = data.map_page(conn, beatmap_md5, sort=sort,
+                                  player=_pinned(conn))
         if page is None:
             raise HTTPException(status_code=404, detail="no such beatmap")
         return render("partials/attempts.html", request, **page)
 
     @app.get("/run/{run_id}", response_class=HTMLResponse)
     def run_page(request: Request, run_id: str):
-        conn = index.open_readonly(out)
-        if conn is None:
-            return render("empty.html", request)
-        try:
+        with index.readonly(out) as conn:
+            if conn is None:
+                return render("empty.html", request)
             page = data.run_page(conn, run_id)
-        finally:
-            conn.close()
+            if page is not None:
+                page["nav"] = data.run_neighbours(conn, page["run"])
         if page is None:
             raise HTTPException(status_code=404, detail="no such run")
         page["notes"] = annotations.for_map(out, page["run"]["beatmap_md5"],
@@ -762,16 +880,13 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
         # the tab is the only generator: for a one-run selection it stores a scope
         # artifact, and that is what this page shows when it exists
         system = coach.load_ask_prompt()
-        scope_conn = index.open_readonly(out)
         built = None
-        if scope_conn is not None:
-            try:
+        with index.readonly(out) as scope_conn:
+            if scope_conn is not None:
                 built = scope.build(
                     scope_conn, out,
                     {"runs": [run_id], "maps": [], "since": None, "until": None},
                     system=system)
-            finally:
-                scope_conn.close()
         page["scope_hash"] = built["hash"] if built else None
         page["scope_answer"] = (answers.load(out, built["hash"])
                                 if built else None)
@@ -788,13 +903,10 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
         drift from the cards, and it is the seam the critique tab will feed to
         a model later.
         """
-        conn = index.open_readonly(out)
-        if conn is None:
-            raise HTTPException(status_code=404, detail="no index")
-        try:
+        with index.readonly(out) as conn:
+            if conn is None:
+                raise HTTPException(status_code=404, detail="no index")
             row = data.get_run(conn, run_id)
-        finally:
-            conn.close()
         if row is None:
             raise HTTPException(status_code=404, detail="no such run")
         text = data.report_text(data._row_dict(row))
@@ -814,10 +926,9 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
         the link that removes it, so the picker needs no client-side state.
         """
         selection = scope.from_query(request.query_params)
-        conn = index.open_readonly(out)
-        if conn is None:
-            return None
-        try:
+        with index.readonly(out) as conn:
+            if conn is None:
+                return None
             built = scope.build(conn, out, selection, system=coach.load_ask_prompt())
             picked = {r["run_id"] for r in built["rows"]}
             picked_maps = {r["beatmap_md5"] for r in built["rows"]}
@@ -826,8 +937,6 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
                 conn, picked, picked_maps, mq, limit=PICKER_PAGE,
                 min_attempts=selection.get("min_attempts") or 0)
             saved = data.answers(conn)
-        finally:
-            conn.close()
 
         def query_for(changes):
             merged = dict(selection)
@@ -920,10 +1029,9 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
         if kind not in ("runs", "maps"):
             raise HTTPException(status_code=400, detail="kind is 'runs' or 'maps'")
         selection = scope.from_query(request.query_params)
-        conn = index.open_readonly(out)
-        if conn is None:
-            raise HTTPException(status_code=404, detail="no index")
-        try:
+        with index.readonly(out) as conn:
+            if conn is None:
+                raise HTTPException(status_code=404, detail="no index")
             resolved = scope.resolve(conn, selection)
             picked = {r["run_id"] for r in resolved}
             picked_maps = {r["beatmap_md5"] for r in resolved}
@@ -932,8 +1040,6 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
                 runs_offset=offset if kind == "runs" else 0,
                 maps_offset=offset if kind == "maps" else 0,
                 min_attempts=selection.get("min_attempts") or 0)
-        finally:
-            conn.close()
         rows = page["runs"] if kind == "runs" else page["maps"]
         more = page["runs_more"] if kind == "runs" else page["maps_more"]
         for row in rows:
@@ -975,13 +1081,10 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
         selection = scope.from_query({"runs": runs, "maps": maps, "since": since,
                                       "until": until, "q": q})
         system = coach.load_ask_prompt()
-        conn = index.open_readonly(out)
-        if conn is None:
-            raise HTTPException(status_code=404, detail="no index")
-        try:
+        with index.readonly(out) as conn:
+            if conn is None:
+                raise HTTPException(status_code=404, detail="no index")
             built = scope.build(conn, out, selection, system=system)
-        finally:
-            conn.close()
         # A large selection is sent anyway: the owner asked for a warning, not a
         # gate. The panel shows the number before the click.
         digest = built["hash"]
@@ -1058,25 +1161,21 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
     def api_runs(q: str | None = None, sort: str = "recent",
                  status: str | None = None, trust: str | None = None,
                  offset: int = 0, limit: int = 120):
-        conn = index.open_readonly(out)
-        if conn is None:
-            return JSONResponse({"maps": [], "total": 0})
-        try:
+        with index.readonly(out) as conn:
+            if conn is None:
+                return JSONResponse({"maps": [], "total": 0})
             return data.list_maps(conn, q=q, sort=sort, status=status,
                                   trust_only=(trust == "ok"),
-                                  offset=max(0, offset), limit=min(limit, 500))
-        finally:
-            conn.close()
+                                  offset=max(0, offset), limit=min(limit, 500),
+                                  player=_pinned(conn))
 
     @app.get("/api/map/{beatmap_md5}")
     def api_map(beatmap_md5: str, sort: str = "played_at"):
-        conn = index.open_readonly(out)
-        if conn is None:
-            raise HTTPException(status_code=404, detail="no index")
-        try:
-            page = data.map_page(conn, beatmap_md5, sort=sort)
-        finally:
-            conn.close()
+        with index.readonly(out) as conn:
+            if conn is None:
+                raise HTTPException(status_code=404, detail="no index")
+            page = data.map_page(conn, beatmap_md5, sort=sort,
+                                  player=_pinned(conn))
         if page is None:
             raise HTTPException(status_code=404, detail="no such beatmap")
         page.pop("cross_attempt", None)
@@ -1085,13 +1184,10 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
     @app.get("/api/objects/{run_id}")
     def api_objects(run_id: str):
         """The per-object record, as written by ``analyze`` (no reshaping)."""
-        conn = index.open_readonly(out)
-        if conn is None:
-            raise HTTPException(status_code=404, detail="no index")
-        try:
+        with index.readonly(out) as conn:
+            if conn is None:
+                raise HTTPException(status_code=404, detail="no index")
             run = index.get_run(conn, run_id)
-        finally:
-            conn.close()
         if run is None:
             raise HTTPException(status_code=404, detail="no such run")
         path = run["objects_path"]
@@ -1106,18 +1202,15 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
 
     @app.get("/api/cover/{beatmap_md5}")
     def api_cover(beatmap_md5: str, size: str = "card"):
-        conn = index.open_readonly(out)
-        if conn is None:
-            raise HTTPException(status_code=404, detail="no index")
-        try:
+        with index.readonly(out) as conn:
+            if conn is None:
+                raise HTTPException(status_code=404, detail="no index")
             bm = index.get_beatmap(conn, beatmap_md5)
             if bm is None or not bm["set_id"]:
                 # A recommendation is usually a map you have never played, and
                 # ``beatmaps`` only holds played ones — the library row is the
                 # fallback, and it is the row that carries the set id.
                 bm = index.get_library_beatmap(conn, beatmap_md5)
-        finally:
-            conn.close()
         if bm is None or not bm["set_id"]:
             raise HTTPException(status_code=404, detail="no cover for this beatmap")
         if size not in covers.SIZES:
@@ -1162,7 +1255,7 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
     _digest_lock = threading.Lock()
 
     @app.post("/feed/digest")
-    def run_digest(since: str = Form("")):
+    def run_digest(since: str = Form(""), next: str = Form("/feed")):
         """Run the digest now (ingest + summary). One at a time."""
         if not _digest_lock.acquire(blocking=False):
             raise HTTPException(status_code=409,
@@ -1177,7 +1270,8 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
             _digest_lock.release()
         print(f"digest: {doc.get('n_runs', 0)} new runs, {doc.get('path')}",
               file=sys.stderr)
-        return _redirect("/feed")
+        # only local paths: the form says where it came from, never elsewhere
+        return _redirect(next if next in ("/", "/feed") else "/feed")
 
     # -------------------------------------------------------- annotations --
 
@@ -1222,13 +1316,10 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
     @app.post("/run/{run_id}/annotations")
     def add_run_note(run_id: str, body: str = Form(""), t_map: str = Form(""),
                      tag: str = Form(""), scope: str = Form("run")):
-        conn = index.open_readonly(out)
-        if conn is None:
-            raise HTTPException(status_code=404, detail="no index")
-        try:
+        with index.readonly(out) as conn:
+            if conn is None:
+                raise HTTPException(status_code=404, detail="no index")
             run = index.get_run(conn, run_id)
-        finally:
-            conn.close()
         if run is None:
             raise HTTPException(status_code=404, detail="no such run")
         text = body.strip()
@@ -1274,22 +1365,6 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
             return True
         host = request.client.host if request.client else ""
         return host in ("127.0.0.1", "::1", "localhost")
-
-    def _critique_inputs(run_id: str):
-        conn = index.open_readonly(out)
-        if conn is None:
-            raise HTTPException(status_code=404, detail="no index")
-        try:
-            run = index.get_run(conn, run_id)
-        finally:
-            conn.close()
-        if run is None:
-            raise HTTPException(status_code=404, detail="no such run")
-        metrics = data._metrics_at(run["json_path"]) or {}
-        if not metrics:
-            raise HTTPException(status_code=409, detail="the metrics artifact is missing")
-        notes = annotations.for_map(out, run["beatmap_md5"], run["replay_md5"])
-        return run, metrics, notes["map"] + notes["run"]
 
     @app.post("/run/{run_id}/critique/delete")
     def delete_critique(run_id: str, next: str = Form("/")):

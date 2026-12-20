@@ -262,7 +262,7 @@ def test_tags_page_lists_every_tag_with_counts(client):
     assert page.status_code == 200
     for tag_id in tags.REGISTRY:
         assert f'href="/tags/{tag_id}"' in page.text
-    assert "30 standard maps" in page.text
+    assert "30 osu!standard difficulties" in page.text
     assert 'href="/tags" aria-current="page"' in page.text
 
 

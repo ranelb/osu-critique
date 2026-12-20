@@ -74,6 +74,7 @@ def cmd_serve(args):
     port = int(args.port or get("web.port", "OSU_WEB_PORT", 8765))
     out = args.outdir or outdir()
     app = create_app(outdir=out, index_on_boot=not args.no_index)
+    app.state.bind = f"{host}:{port}"      # what settings shows: the real bind
 
     shown = "localhost" if host in ("0.0.0.0", "::") else host
     print(f"osu-critique web  http://{shown}:{port}   (out: {out})")
@@ -213,8 +214,9 @@ def cmd_annotate(args):
                 conn.commit()
             finally:
                 conn.close()
-        except Exception:
-            pass
+        except Exception as exc:  # the sidecar is the truth; the index catches up on the next sweep
+            print(f"! index not updated ({exc}); `osu-critique index` will catch up",
+                  file=sys.stderr)
         print(f"removed note {args.id} from {md5}")
         return 0
 
@@ -378,12 +380,11 @@ def cmd_aimslop(args):
         print("  heaviest weights: " + ", ".join(
             f"{label} {w:+.2f}" for label, w in aimslop.top_features(model)))
         return 0
-    conn = index.open_readonly(out)
-    if conn is None:
-        print("aimslop: no index yet; run `osu-critique index` and `library scan`",
-              file=sys.stderr)
-        return 2
-    try:
+    with index.readonly(out) as conn:
+        if conn is None:
+            print("aimslop: no index yet; run `osu-critique index` and `library scan`",
+                  file=sys.stderr)
+            return 2
         if args.action == "train":
             try:
                 coll = aimslop.load_collection(args.collection, out)
@@ -418,8 +419,6 @@ def cmd_aimslop(args):
             print(f"{tags[m]['percentile']:5.1f}  {r['artist']} - {r['title']} "
                   f"[{r['version']}]  ({tags[m]['why']})  {m}")
         return 0
-    finally:
-        conn.close()
 
 
 def cmd_tags(args):
@@ -487,31 +486,29 @@ def cmd_collections(args):
     if not args.filter and not args.collection:
         print("error: give a collection id/path or --filter JSON", file=sys.stderr)
         return 2
-    conn = index.open_readonly(out)
-    if conn is None:
-        print("error: no index yet; run `osu-critique index` and `library scan`",
-              file=sys.stderr)
-        return 2
-    try:
-        if args.filter:
-            try:
-                flt, name, sort = json.loads(args.filter), None, None
-            except ValueError as exc:
-                print(f"error: --filter is not valid JSON ({exc})", file=sys.stderr)
-                return 2
-        else:
-            coll = filters.load_collection(args.collection, out)
-            flt, name, sort = coll["filter"], coll["name"], coll["sort"]
-        res = filters.evaluate(conn, out, flt, player=args.player,
-                               sort=args.sort or sort, limit=args.limit)
-    except filters.FilterError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-    except Exception as exc:                  # e.g. an index from an older build
-        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return 2
-    finally:
-        conn.close()
+    with index.readonly(out) as conn:
+        if conn is None:
+            print("error: no index yet; run `osu-critique index` and `library scan`",
+                  file=sys.stderr)
+            return 2
+        try:
+            if args.filter:
+                try:
+                    flt, name, sort = json.loads(args.filter), None, None
+                except ValueError as exc:
+                    print(f"error: --filter is not valid JSON ({exc})", file=sys.stderr)
+                    return 2
+            else:
+                coll = filters.load_collection(args.collection, out)
+                flt, name, sort = coll["filter"], coll["name"], coll["sort"]
+            res = filters.evaluate(conn, out, flt, player=args.player,
+                                   sort=args.sort or sort, limit=args.limit)
+        except filters.FilterError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        except Exception as exc:                  # e.g. an index from an older build
+            print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 2
     if args.json:
         print(json.dumps(res, indent=2, sort_keys=True))
     else:
@@ -526,20 +523,18 @@ def _collections_export(args, out):
     if args.all:
         ids += [c["id"] for c in filters.list_collections(out)
                 if "error" not in c and c["id"] not in ids]
-    conn = index.open_readonly(out)
-    if conn is None:
-        print("error: no index yet; run `osu-critique index` and `library scan`",
-              file=sys.stderr)
-        return 2
-    try:
-        when = ce.parse_date(args.date) if args.date else None
-        pl, folder = ce.run(conn, out, ids, player=args.player, when=when,
-                            force=args.force, dry_run=args.dry_run)
-    except (ce.ExportError, filters.FilterError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-    finally:
-        conn.close()
+    with index.readonly(out) as conn:
+        if conn is None:
+            print("error: no index yet; run `osu-critique index` and `library scan`",
+                  file=sys.stderr)
+            return 2
+        try:
+            when = ce.parse_date(args.date) if args.date else None
+            pl, folder = ce.run(conn, out, ids, player=args.player, when=when,
+                                force=args.force, dry_run=args.dry_run)
+        except (ce.ExportError, filters.FilterError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     if args.json:
         print(json.dumps({"folder": pl["folder"], "written": str(folder) if folder else None,
                           "changed": pl["changed"], "previous": pl["previous"],
@@ -740,12 +735,19 @@ def cmd_status(args):
     try:
         cache, md5_to_id = S.build_statuses(rows, index, cache=cache,
                                             cache_path=cache_path,
-                                            player=args.player, log=print)
+                                            player=args.player,
+                                            fetch=bool(args.refresh), log=print)
     except RuntimeError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     print(f"status: {len(md5_to_id)}/{len({m.get('beatmap_md5') for m in rows})} "
           "played maps carry an online BeatmapID")
+    uncached = len({i for i in md5_to_id.values() if i not in cache})
+    if uncached and not args.refresh:
+        # the cache is the default: a status rarely changes, and asking the API
+        # for every unresolved map on every call was 45 requests a run
+        print(f"status: {uncached} of them not in the cache yet; "
+              "`osu-critique status --refresh` asks the osu! API")
     s = S.summarise(rows, cache, md5_to_id, player=args.player)
     known = max(1, s["known"])
     print(f"\nplays: {s['plays']}  (status known for {s['known']});  "
@@ -858,10 +860,32 @@ def cmd_report(args):
     rows = [] if args.no_history else _history_rows(args.history)
     if rows:
         from .metrics.baseline import history_report, describe as describe_history
-        block = history_report(metrics, rows)
+        block = history_report(metrics, rows, srs=_history_srs(args.history))
         text += "\n\n" + "\n".join(describe_history(block))
     print(text)
     return 0
+
+
+def _history_srs(history) -> dict:
+    """``{replay md5 or tag: SR}`` from the index, so the history is banded."""
+    from . import index
+    target = history if history else str(outdir())
+    try:
+        conn = index.open_readonly(target)
+    except Exception:
+        return {}
+    if conn is None:
+        return {}
+    try:
+        out = {}
+        for row in conn.execute("SELECT tag, replay_md5, sr FROM runs "
+                                "WHERE sr IS NOT NULL"):
+            out[row["tag"]] = row["sr"]
+            if row["replay_md5"]:
+                out[row["replay_md5"]] = row["sr"]
+        return out
+    finally:
+        conn.close()
 
 
 def _history_rows(history):
@@ -903,23 +927,16 @@ def cmd_ask(args):
     from .config import outdir
 
     out = outdir()
-    try:
-        conn = index.open_readonly(index.db_path(out))
-    except index.SchemaMismatch as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-    if conn is None:
-        print("error: no index — run `osu-critique index` first", file=sys.stderr)
-        return 2
-    selection = {"runs": [x.strip() for x in args.runs.split(",") if x.strip()],
-                 "maps": [x.strip() for x in args.maps.split(",") if x.strip()],
-                 "since": args.since, "until": args.until,
-                 "question": (getattr(args, "question", None) or "").strip() or None}
-    system = load_ask_prompt(args.prompt)
-    try:
+    with index.readonly(out) as conn:
+        if conn is None:
+            print("error: no index — run `osu-critique index` first", file=sys.stderr)
+            return 2
+        selection = {"runs": [x.strip() for x in args.runs.split(",") if x.strip()],
+                     "maps": [x.strip() for x in args.maps.split(",") if x.strip()],
+                     "since": args.since, "until": args.until,
+                     "question": (getattr(args, "question", None) or "").strip() or None}
+        system = load_ask_prompt(args.prompt)
         built = scope.build(conn, out, selection, system=system)
-    finally:
-        conn.close()
     if not built["n_runs"]:
         print("error: nothing matches that selection", file=sys.stderr)
         return 2
@@ -950,8 +967,9 @@ def cmd_ask(args):
             mirror.commit()
         finally:
             mirror.close()
-    except Exception:
-        pass
+    except Exception as exc:  # the answer file is saved; only the mirror lags
+        print(f"! index not updated ({exc}); `osu-critique index` will catch up",
+              file=sys.stderr)
     print(text)
     print(f"\n— stored: {path} ({model})", file=sys.stderr)
     return 0
@@ -1284,6 +1302,9 @@ def main(argv=None):
     p.add_argument("path_or_dir", nargs="?", default=None)
     p.add_argument("--player", default=None)
     p.add_argument("--outdir", default=None)
+    p.add_argument("--refresh", action="store_true",
+                   help="ask the osu! API for maps the cache does not have "
+                        "(default: cache only, no network)")
     p.set_defaults(func=cmd_status)
 
     p = sub.add_parser("report", help="deterministic critique from a metrics JSON (no keys)")

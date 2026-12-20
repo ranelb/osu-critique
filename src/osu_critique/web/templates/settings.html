@@ -42,6 +42,24 @@
       </select>
       <span class="fineprint">How many recommendations the page shows.</span>
     </label>
+    <label class="field">
+      <span class="k">weekly goal</span>
+      <select name="goal_plays">
+        {% for c in goal_play_choices %}
+        <option value="{{ c }}" {% if c == settings.goal_plays %}selected{% endif %}>{{ c if c else 'off' }}</option>
+        {% endfor %}
+      </select>
+      <span class="fineprint">Attempts per week, Monday to Sunday; Relax does not count.</span>
+    </label>
+    <label class="field">
+      <span class="k">of them on your weak spot</span>
+      <select name="goal_focus">
+        {% for c in goal_focus_choices %}
+        <option value="{{ c }}" {% if c == settings.goal_focus %}selected{% endif %}>{{ c if c else 'off' }}</option>
+        {% endfor %}
+      </select>
+      <span class="fineprint">Attempts on maps on the worse side of your top weak spot.</span>
+    </label>
   </div>
   <fieldset class="buckets">
     <legend class="k">buckets</legend>
@@ -93,7 +111,7 @@
   <p class="fineprint">Written to <code>{{ paths.out }}/blacklist.json</code>; the
     recommender never suggests these again. A set entry blocks every difficulty.</p>
   {% if not (blocked.maps or blocked.sets) %}
-    <p class="muted">Nothing blocked. The × on a recommendation card adds one.</p>
+    <p class="muted">Nothing blocked. "never this map" on a recommendation card, or the map page, adds one.</p>
   {% else %}
   <div class="tscroll"><table class="data tight">
     <thead><tr><th>scope</th><th>key</th><th></th></tr></thead>
@@ -128,7 +146,7 @@
     {% endfor %}
   </dl>
   <p class="fineprint">
-    library: {% if library.scanned %}{{ library.maps }} maps, scanned
+    library: {% if library.scanned %}{{ library.maps }} difficulties on disk (every mode), scanned
       {% if library.age_days is not none %}{{ library.age_days | num(1) }} days ago{% endif %}
       {% if library.no_sr %}· {{ library.no_sr }} without a star rating
       (<code>pip install 'osu-critique[stars]'</code>){% endif %}

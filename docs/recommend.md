@@ -69,6 +69,21 @@ matched to maps. `basis` becomes `stale-library`, `picks` is empty and `notice`
 says to run `osu-critique library scan --rebuild`. Titles are withheld rather
 than shown with confidence the data does not have.
 
+## Trends (dashboard only)
+
+`build(..., trends=True)` adds `skills.trends`: one weekly series per weakness
+(`weakness_trends`). Every run of all history goes on its side of that
+weakness's own median split, scored by its band-corrected miss residual against
+all your runs' band medians; a week's value is bad-side minus rest, each side a
+mean of per-map means (repeat plays of one map are not independent), with a 95 %
+interval only from 3 maps per side. Weeks are anchored on the newest run, never
+on today. The verdict compares the last 4 weeks with everything before:
+`closing`/`widening` only when that change's interval excludes zero. Off by
+default, so `recommend --json` is unchanged and stays byte-equal between calls.
+
+Display names and `/learn` anchors for every dimension, spacing bucket, family
+and class id come from `labels.py`; the pages never print a raw id.
+
 ## Buckets
 
 A map is in exactly one bucket, or in none.
@@ -124,9 +139,14 @@ currently pushing and ratchets picks up to your ceiling. It is anchored in maps
 you stuck with:
 
 - `comfort_sr` = the `REPLAYED_PERCENTILE` (median) star of maps replayed
-  `MIN_REPLAYS` (5) or more times, over all history, minus `COMFORT_OFFSET_SR`
-  (0.25). Fewer than `MIN_REPLAYED_MAPS` such maps: the median of all played
-  maps, minus the same offset. `skills.comfort_basis` says which.
+  `MIN_REPLAYS` (5) or more times, minus `COMFORT_OFFSET_SR` (0.25). The rule
+  runs on the last `WINDOW_DAYS` (90) first; when that window has fewer than
+  `MIN_REPLAYED_MAPS` replayed maps it runs on all history instead. Still too
+  few: the median of all played maps, minus the same offset.
+  `skills.comfort_basis` says which ("…, last 90 d" or "…, all history").
+  Why the window: all-history comfort lags behind a player who is improving,
+  so "comfortable" ends up describing months-old skill. One-off pushes still cannot move it, since a map only
+  counts once it has been replayed.
 - `ceiling_sr` = the `CEILING_PERCENTILE` (0.9) star of played maps. Reported only,
   to show how far below it a pick sits; it is never a target.
 - Hard gate `comfort − BAND` .. `comfort + MAX_STRETCH_SR`; the fit peak is

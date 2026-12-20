@@ -1,0 +1,12 @@
+{# The answer to "open in osu!", for the page flash (no-JS POST + redirect) and
+   for the htmx swap next to the button. One wording, two delivery paths. #}
+{% if open_note == 'ok' %}
+<span class="fineprint pos open-note">osu! was asked to open that map.</span>
+{% elif open_note == 'no-id' %}
+<span class="fineprint warn open-note">That map has no online id in its .osu, so osu!
+  cannot be pointed at it.</span>
+{% elif open_note == 'error' %}
+<span class="fineprint warn open-note">Could not launch osu! — the launcher refused the
+  link. The server log has its exact error (<code>journalctl --user -u
+  osu-critique-web</code>).</span>
+{% endif %}

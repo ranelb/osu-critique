@@ -27,13 +27,13 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 
 from . import library
+from .fsutil import write_json_atomic
 
 MODEL_VERSION = 1
 TAG = "aimslop"
@@ -309,10 +309,7 @@ def train(conn, collection: dict, outdir=None, write: bool = True) -> dict:
 
 
 def _atomic_write(path: Path, doc: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(doc, indent=2) + "\n")
-    os.replace(tmp, path)
+    write_json_atomic(path, doc)
 
 
 def load_model(outdir) -> dict | None:

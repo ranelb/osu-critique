@@ -35,6 +35,7 @@ so later sweeps never pay it.
 | table | key | what |
 |---|---|---|
 | `runs` | `json_path` | one row per **artifact**. `run_id` is the replay md5 (or `tag:<tag>` for pre-schema files) and is **not** unique: re-exports of one play produce several artifacts. |
+| `plays` (view) | `run_id` | one row per **play**: the artifact `get_run` returns (newest `mtime`), plus `mod_family` (`NM`, `DT`, `HT`, `HR`, `EZ`, `DTHR` …; HD/NF/FL ignored, NC is DT). Every count, best, mean and "played after" reads this, never `runs`. Recreated on every write connect; `open_readonly` adds a TEMP copy to an older file. |
 | `beatmaps` | `beatmap_md5` | `[Metadata]` + `[Events]` parsed from the `.osu` (title, artist, creator, version, ids, background, audio, mode) and the cover cache path. |
 | `annotations` | `note_id` | mirror of `out/annotations/<beatmap_md5>.json` (authored, canonical there; re-mirrored on every sweep). |
 | `critiques` | `run_id` | mirror of `out/critiques/<run_id>.json` — the legacy per-run critiques (authored, canonical there; re-mirrored on every sweep). |
@@ -53,8 +54,23 @@ is dropped on the next scan.
 
 ## Rules the code enforces
 
-- **A re-export is not a second play.** `index.runs_for_map()` keeps the newest
-  artifact per `run_id`; `dedupe=False` shows both for diagnostics.
+- **A re-export is not a second play.** Aggregates read the `plays` view;
+  `index.runs_for_map()` reads it too (`dedupe=False` reads `runs` for
+  diagnostics).
+- **Comparable plays.** `index.comparable(player, mod_family="NM", relax=False,
+  failed=False)` is the one SQL filter for "plays that may be mixed into a best
+  or a mean". The web listing and map page are about the pinned player
+  (`dashboard.player_for`); Relax has its own best and never wins the normal one.
+- **`played_at` is naive UTC.** slider decodes the replay timestamp as UTC.
+  Compare it with `timeutil.utc_now()` / `utc_cutoff()`, show it with
+  `timeutil.play_label()` (the `played` Jinja filter); day and week buckets are
+  local. The app's own stamps (`indexed_at`, `created`, `generated`) are local
+  or carry an offset; the `when` filter is for those.
+- **A play's `sr` is mod-adjusted; the map's is not.** The join looks up
+  `stars_by_md5.json` with `index.sr_key()` (the writer's `effective_sr_mods`,
+  so DT+HD finds `DT`) and leaves `sr` NULL for a missing key rather than
+  borrowing NM. The map's SR is `index.map_sr()`: `library_beatmaps.sr`, else
+  an NM play's.
 - **Missing pieces are flagged, not fatal.** A run analysed with
   `--no-objects` gets `objects_missing = 1`; a beatmap whose `.osu` is gone
   gets `metadata_missing = 1` (and the UI falls back to the metrics' `map`

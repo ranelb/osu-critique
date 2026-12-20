@@ -1,5 +1,6 @@
 <section class="panel" id="attempts">
 <h2>Attempts <span class="count">{{ n_attempts }}</span></h2>
+{% if other_players %}<p class="fineprint">{{ other_players }} replay{{ "" if other_players == 1 else "s" }} by other players on this map {{ "is" if other_players == 1 else "are" }} not shown.</p>{% endif %}
 {% if attempts %}
 <div class="tscroll"><table class="data">
   <thead>

@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import json
 import os
-import statistics
+import sqlite3
 import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+
+from . import labels, timeutil
 
 MARKER_NAME = ".last"
 INGEST_MARKER_NAME = ".ingest"
@@ -122,13 +124,14 @@ def _write_failed(outdir, failed: dict[str, str]) -> None:
 
 
 def _now() -> datetime:
-    """Naive local time: it must compare lexicographically with ``played_at``,
-    which comes from the replay's own local timestamp."""
-    return datetime.now()
+    """Naive UTC: it must compare lexicographically with ``played_at``,
+    which is naive UTC (see ``timeutil``)."""
+    return timeutil.utc_now()
 
 
 def _fmt(iso: str | None) -> str:
-    return (iso or "")[:16].replace("T", " ") or "the beginning"
+    """A ``played_at`` watermark in local time."""
+    return timeutil.play_label(iso) or "the beginning"
 
 
 # ------------------------------------------------------------------- ingest --
@@ -187,6 +190,7 @@ def ingest(outdir=None, since_epoch: float = 0.0, limit: int | None = None,
                            if p not in seen and os.path.exists(p)})
 
     taken: set[str] = set()
+    map_paths: dict[str, str] = {}
     for _source, replay_path, map_path in candidates:
         if str(replay_path) in previously_failed:
             stats["retried"] += 1
@@ -201,6 +205,7 @@ def ingest(outdir=None, since_epoch: float = 0.0, limit: int | None = None,
                     do_charts=False)
             stats["analysed"] += 1
             stats["tags"].append(tag)
+            map_paths[tag] = str(map_path)
             if not quiet:
                 print(f"  analysed {tag}", file=sys.stderr)
         except Exception as exc:  # one bad replay must not stop the digest
@@ -208,14 +213,42 @@ def ingest(outdir=None, since_epoch: float = 0.0, limit: int | None = None,
             kind = type(exc).__name__
             stats["errors"][kind] = stats["errors"].get(kind, 0) + 1
             failed_now[str(replay_path)] = f"{kind}: {exc}"[:300]
+            stats.setdefault("first_error", failed_now[str(replay_path)][:200])
             if not quiet:
                 print(f"  ! skipped {os.path.basename(replay_path)}: "
                       f"{type(exc).__name__}: {exc}", file=sys.stderr)
     _write_failed(out, failed_now)
     if stats["analysed"]:
+        stats["rated"] = _rate(out, map_paths, quiet)
         index.sweep(out, quiet=True)
     stats["seconds"] = round(time.time() - started, 1)
     return stats
+
+
+def _rate(out: Path, map_paths: dict[str, str], quiet: bool) -> dict:
+    """SR and pp for the runs just analysed, before the sweep reads the caches.
+
+    Without this nothing computed pp after ingest (0 of 350 runs since
+    November had one). Optional: no rosu-pp, or any failure, leaves the
+    caches as they were and says so in the stats.
+    """
+    from .metrics import difficulty
+
+    rows, paths = [], {}
+    for tag, map_path in map_paths.items():
+        try:
+            m = json.loads((out / f"{tag}_metrics.json").read_text())
+        except (OSError, ValueError):
+            continue
+        rows.append(m)
+        if m.get("beatmap_md5"):
+            paths[m["beatmap_md5"]] = map_path
+    log = (lambda *_a, **_k: None) if quiet else (
+        lambda msg: print(f"  {msg}", file=sys.stderr))
+    try:
+        return difficulty.refresh(out, rows, paths, log=log)
+    except Exception as exc:  # noqa: BLE001  rating must never fail an ingest
+        return {"error": f"{type(exc).__name__}: {exc}"[:200]}
 
 
 def _mtime(path) -> float:
@@ -241,14 +274,11 @@ def _known_replay_md5(out: Path) -> set[str]:
     db = out / index.DB_FILENAME
     if not db.exists():
         index.sweep(out, quiet=True)
-    conn = index.open_readonly(out)
-    if conn is None:
-        return set()
-    try:
+    with index.readonly(out) as conn:
+        if conn is None:
+            return set()
         return {r[0] for r in conn.execute(
             "SELECT replay_md5 FROM runs WHERE replay_md5 IS NOT NULL")}
-    finally:
-        conn.close()
 
 
 def _replay_md5(path) -> str | None:
@@ -256,7 +286,7 @@ def _replay_md5(path) -> str | None:
         from .io.replay import load_replay
         replay = load_replay(path)
         return getattr(replay, "replay_md5", None)
-    except Exception:
+    except Exception:  # noqa: BLE001  any unparsable file just has no md5
         return None
 
 
@@ -269,40 +299,87 @@ def _tag(replay_path, taken) -> str:
 # ------------------------------------------------------------------- digest --
 
 def _miss_rate(row) -> float | None:
+    from .metrics.baseline import miss_per_100
+
+    return miss_per_100(row["counts_recorded_json"], row["n_objects"])
+
+
+def _player(conn) -> str | None:
+    """Whose history the window is compared with: the pinned player."""
+    from . import dashboard
+
     try:
-        counts = json.loads(row["counts_recorded_json"] or "{}")
-    except ValueError:
+        return dashboard.player_for(conn, dashboard.load())
+    except sqlite3.Error:      # load() already falls back on a broken settings file
         return None
-    n = row["n_objects"]
-    if not counts or not n:
-        return None
-    return 100.0 * int(counts.get("miss") or 0) / n
 
 
-def _history(conn, before: str | None) -> dict:
-    """Prior runs' normalised scalars, for the percentile comparison."""
-    sql = ("SELECT ur_pct_of_300, n_objects, counts_recorded_json FROM runs "
-           "WHERE trust_ok = 1")
-    args: tuple = ()
-    if before:
-        sql += " AND (played_at IS NULL OR played_at < ?)"
-        args = (before,)
-    timing, miss = [], []
-    for row in conn.execute(sql, args):
-        if row["ur_pct_of_300"] is not None:
-            timing.append(row["ur_pct_of_300"])
-        rate = _miss_rate(row)
-        if rate is not None:
-            miss.append(rate)
-    return {"timing": timing, "miss": miss}
+def _comparison(conn, rows) -> dict:
+    """The window against the player's earlier, same-band, same-mod runs.
+
+    Only the player's own completed, trusted, non-Relax runs are scored; each is
+    ranked inside its (mod family, star band) cell against strictly earlier runs
+    (``metrics.baseline``), and the window gets the median of those figures once
+    at least ``MIN_SESSION`` runs could be scored."""
+    from .metrics import baseline
+
+    player = _player(conn)
+    base = baseline.load(conn, player)
+    mine = [r for r in rows
+            if (player is None or r["player"] == player) and r["trust_ok"] == 1
+            and not r["is_relax"] and not r["failed"]]
+    s = base.session(mine)
+    return {
+        "player": player,
+        "n": s["n_history"],
+        "n_runs": s["n_runs"],
+        "min_session": s["min_session"],
+        "min_band": s["min_band"],
+        "band_stars": s["band_stars"],
+        "timing_pct": s["timing"]["pct"],
+        "timing_n": s["timing"]["n"],
+        "timing_residual": s["timing"]["residual"],
+        "miss_pct": s["miss"]["pct"],
+        "miss_n": s["miss"]["n"],
+        "miss_residual": s["miss"]["residual"],
+    }
 
 
-def _pct(value, values, lower_is_better=True):
-    from .metrics.baseline import better_than_pct
+def _acc_medians(conn, player) -> dict:
+    """The player's median accuracy per 0.25-star band (completed NoMod-family runs)."""
+    from . import recommend
+    from .index import comparable
 
-    if value is None or len(values) < 8:
-        return None
-    return better_than_pct(value, values, lower_is_better)
+    where, args = comparable(player=player)
+    rows = conn.execute("SELECT sr, accuracy FROM plays WHERE trust_ok = 1" + where,
+                        args).fetchall()
+    return recommend.band_medians(rows)
+
+
+def best_worst(runs: list, medians: dict) -> tuple[dict | None, dict | None]:
+    """Best and worst run of a window, by accuracy against the band median.
+
+    Raw accuracy would make the best run "the easiest map" every night. A run
+    gets ``vs_band_pp`` (accuracy minus the player's median at its star band)
+    when its band has a median; best/worst rank only those runs, and fall back
+    to raw accuracy (``vs_band_pp`` None) when no run in the window has one.
+    """
+    from . import recommend
+
+    scored = [r for r in runs if r.get("accuracy") is not None]
+    for r in scored:
+        band = recommend._band(r.get("sr"))
+        median = medians.get(band) if band is not None and not r.get("failed") else None
+        r["vs_band_pp"] = (round((r["accuracy"] - median) * 100, 2)
+                           if median is not None else None)
+    corrected = [r for r in scored if r["vs_band_pp"] is not None]
+    if corrected:
+        return (max(corrected, key=lambda r: r["vs_band_pp"]),
+                min(corrected, key=lambda r: r["vs_band_pp"]))
+    if scored:
+        return (max(scored, key=lambda r: r["accuracy"]),
+                min(scored, key=lambda r: r["accuracy"]))
+    return None, None
 
 
 def _new_rows(conn, since_played: str | None, fresh_tags: list[str]) -> list:
@@ -320,7 +397,7 @@ def _new_rows(conn, since_played: str | None, fresh_tags: list[str]) -> list:
     if fresh:
         where.append("tag IN (" + ",".join("?" * len(fresh)) + ")")
         args.extend(fresh)
-    sql = "SELECT * FROM runs" + (" WHERE " + " OR ".join(where) if where else "")
+    sql = "SELECT * FROM plays" + (" WHERE " + " OR ".join(where) if where else "")
     sql += " ORDER BY played_at DESC"
     return conn.execute(sql, tuple(args)).fetchall()
 
@@ -330,7 +407,7 @@ def build(outdir=None, since: str | None = None, ingest_first: bool = True,
           export_first: bool | None = None) -> dict:
     """Produce the digest for the window since the last one.
 
-    ``export_first`` (default: whatever ``export.enabled`` says) pulls new
+    ``export_first`` (default: ``export.enabled``, and only when ingesting) pulls new
     replays out of the osu! database before ingesting, so "digest now" means
     "get my latest plays and summarise them" rather than "read whatever someone
     else exported".
@@ -346,8 +423,8 @@ def build(outdir=None, since: str | None = None, ingest_first: bool = True,
         since = window.get("played_at") or marker_iso
 
     export_stats = None
-    if export_first is None:
-        export_first = export.enabled()
+    if export_first is None:   # exporting without ingesting would read nothing
+        export_first = ingest_first and export.enabled()
     if export_first:
         try:
             export_stats = export.run()
@@ -380,7 +457,8 @@ def build(outdir=None, since: str | None = None, ingest_first: bool = True,
             if older:
                 since = cutoff
         rows = _new_rows(conn, since, ingest_stats.get("tags") or [])
-        history = _history(conn, since)
+        history = _comparison(conn, rows)
+        acc_medians = _acc_medians(conn, history.get("player"))
         maps = _map_blocks(conn, rows)
         # the window only advances over plays this digest actually reported;
         # a window over the whole corpus would silently swallow a play that was
@@ -391,32 +469,21 @@ def build(outdir=None, since: str | None = None, ingest_first: bool = True,
         if conn is not None:
             conn.close()
 
-    now = _now()
+    now = datetime.now()                 # the app's own stamp: local
     digest = {
         "generated": now.isoformat(timespec="seconds"),
         "window_from": since,
         "n_runs": len(rows),
         "n_maps": len({r["beatmap_md5"] for r in rows}),
         "runs": [_row_brief(r) for r in rows],
-        "history": {
-            "n": len(history["timing"]),
-            "timing_pct": _pct(_median_timing(rows), history["timing"]),
-            "timing_median": _median(history["timing"]),
-            "miss_pct": _pct(_median_miss(rows), history["miss"]),
-            "miss_median": _median(history["miss"]),
-        },
+        "history": history,
         "maps": maps,
         "window_to": window_to,
         "ingest": ingest_stats,
         "export": export_stats,
         "export_enabled": bool(export_first),
     }
-    scored = [r for r in digest["runs"] if r["accuracy"] is not None]
-    if scored:
-        digest["best"] = max(scored, key=lambda r: r["accuracy"])
-        digest["worst"] = min(scored, key=lambda r: r["accuracy"])
-    else:
-        digest["best"] = digest["worst"] = None
+    digest["best"], digest["worst"] = best_worst(digest["runs"], acc_medians)
     digest["window_label"] = _fmt(since)
     text = render(digest)
     digest["markdown"] = text
@@ -434,24 +501,31 @@ def build(outdir=None, since: str | None = None, ingest_first: bool = True,
     return digest
 
 
-def _max_text(conn, column: str) -> str | None:
-    try:
-        return conn.execute(f"SELECT MAX({column}) FROM runs").fetchone()[0]
-    except Exception:
-        return None
-
-
-def _median(values):
-    vals = [v for v in values if v is not None]
-    return float(statistics.median(vals)) if vals else None
-
-
-def _median_timing(rows):
-    return _median([r["ur_pct_of_300"] for r in rows])
-
-
-def _median_miss(rows):
-    return _median([_miss_rate(r) for r in rows])
+def _history_lines(h: dict) -> list[str]:
+    """The comparison block: a figure only where enough runs back it."""
+    basis = (f"each run against your earlier runs in the same mod family and "
+             f"{h.get('band_stars', 0.5)}★ band (Relax, failed and untrusted plays "
+             f"excluded; a band needs {h.get('min_band', 5)} earlier runs)")
+    lines = []
+    for key, label, unit in (("timing", "timing spread", "pts of the 300-window"),
+                             ("miss", "miss rate", "misses per 100 objects")):
+        pct, n = h.get(f"{key}_pct"), h.get(f"{key}_n") or 0
+        if pct is None:
+            lines.append(f"- {label}: too few comparable runs ({n} scored, "
+                         f"{h.get('min_session', 8)} needed).")
+            continue
+        res = h.get(f"{key}_residual")
+        if res is None:   # a digest written before the band baseline
+            lines.append(f"- {label}: better than **{pct:.0f}%** of earlier runs.")
+            continue
+        side = "below" if res <= 0 else "above"
+        lines.append(f"- {label}: a typical run beat **{pct:.0f}%** of its band "
+                     f"(n = {n}; {abs(res):.1f} {unit} {side} the band median).")
+    lines.append(f"- basis: {basis}.")
+    lines.append("- aim-at-demand is not part of the digest: it needs the banded "
+                 "per-object data, which `report --history <metrics>` computes for "
+                 "one run at a time.")
+    return lines
 
 
 def _miss_count(row) -> int:
@@ -464,7 +538,7 @@ def _miss_count(row) -> int:
 
 def _row_brief(row) -> dict:
     return {
-        "when": (row["played_at"] or "")[:16].replace("T", " "),
+        "when": timeutil.play_label(row["played_at"]),
         "map": row["map_name"],
         "mods": row["mod_string"],
         "accuracy": row["accuracy"],
@@ -473,6 +547,8 @@ def _row_brief(row) -> dict:
         "trust": bool(row["trust_ok"]),
         "run_id": row["run_id"],
         "beatmap_md5": row["beatmap_md5"],
+        "sr": row["sr"],
+        "failed": bool(row["failed"]),
     }
 
 
@@ -491,7 +567,7 @@ def _map_blocks(conn, rows) -> list[dict]:
             continue
         seen.add(md5)
         attempts = conn.execute(
-            "SELECT * FROM runs WHERE beatmap_md5 = ? ORDER BY played_at",
+            "SELECT * FROM plays WHERE beatmap_md5 = ? ORDER BY played_at",
             (md5,)).fetchall()
         beatmap = conn.execute(
             "SELECT title, artist, creator, version, set_id FROM beatmaps "
@@ -520,8 +596,9 @@ def _map_blocks(conn, rows) -> list[dict]:
                     block["stable"] = cmp.get("stable_weaknesses") or []
                     block["volatile"] = cmp.get("volatile") or []
                     block["verdict"] = cmp.get("verdict")
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001  optional block, but never silent
+                    print(f"  ! attempts comparison skipped: {type(exc).__name__}: {exc}",
+                          file=sys.stderr)
         blocks.append(block)
     return blocks
 
@@ -541,22 +618,76 @@ def _write(out: Path, now: datetime, text: str, data: dict) -> Path:
 
 # ------------------------------------------------------------------ render --
 
+def health_line(ingest: dict | None) -> str | None:
+    """The headline when an ingest lost replays, or None when it did not.
+
+    A digest whose ingest failed used to open with "Nothing new" and bury the
+    count (OVERHAUL R4: 48 of 65 failed on 12-07 and the page said nothing)."""
+    ingest = ingest or {}
+    n = ingest.get("failed") or 0
+    if not n:
+        return None
+    of = ingest.get("candidates") or 0
+    errors = ingest.get("errors") or {}
+    why = ", ".join(f"{k} ×{v}" for k, v in
+                    sorted(errors.items(), key=lambda kv: (-kv[1], kv[0])))
+    head = (f"{n} of {of} replays failed to analyse" if of
+            else f"{n} replay{'' if n == 1 else 's'} failed to analyse")
+    # the error kinds and the retry queue arrived together: a digest without
+    # ``errors`` predates the queue, so its failures are not waiting anywhere
+    tail = ("; they are retried on the next digest" if "errors" in ingest
+            else "; this digest predates the retry queue, so they are not "
+                 "retried automatically")
+    return head + (f" ({why})" if why else "") + tail
+
+
+def pending(outdir=None) -> dict:
+    """What a digest would pick up now, without running one (read-only).
+
+    ``exported``: exported .osr files newer than the ingest watermark (one stat
+    per file, no parsing, so a re-export of a known replay counts too: the
+    wording says "exported", not "new plays"). ``failed``: replays queued for
+    retry. ``last``: the newest digest's ingest stats, for its health line.
+    """
+    from .config import outdir as _outdir
+
+    out = Path(outdir or _outdir())
+    since = last_ingest(out)
+    exported = sum(1 for m in _export_mtimes() if m > since)
+    failed = load_failed(out)
+    last = None
+    directory = digests_dir(out)
+    if directory.is_dir():
+        for path in sorted(directory.glob("*.json"), reverse=True):
+            try:
+                doc = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(doc, dict):
+                last = {"stem": path.stem, "generated": doc.get("generated"),
+                        "ingest": doc.get("ingest") or {},
+                        "health": health_line(doc.get("ingest"))}
+                break
+    return {"exported": exported, "failed": len(failed),
+            "failed_kinds": sorted({v.split(":", 1)[0] for v in failed.values()}),
+            "last": last}
+
+
 def render(d: dict) -> str:
     lines = [f"# Digest — {d['generated'][:16].replace('T', ' ')}", ""]
     ingest = d.get("ingest") or {}
-    if ingest.get("failed"):
-        errors = ingest.get("errors") or {}
-        why = ", ".join(f"{k} ×{v}" for k, v in
-                        sorted(errors.items(), key=lambda kv: -kv[1]))
-        n = ingest["failed"]
-        lines.append(f"**⚠ {n} replay{'' if n == 1 else 's'} failed to analyse**"
-                     + (f" ({why})" if why else "")
-                     + "; queued for retry in `digests/.failed`.")
+    health = health_line(ingest)
+    if health:
+        lines.append(f"**⚠ {health}**")
+        if ingest.get("first_error"):
+            lines.append(f"First error: `{ingest['first_error']}`")
         lines.append("")
     if d["n_runs"]:
         lines.append(f"**{d['n_runs']} new play{'' if d['n_runs'] == 1 else 's'} "
                      f"over {d['n_maps']} map{'' if d['n_maps'] == 1 else 's'}** "
                      f"since {_fmt(d['window_from'])}.")
+    elif health:
+        lines.append(f"No new play could be read since {_fmt(d['window_from'])}.")
     else:
         lines.append(f"**Nothing new** since {_fmt(d['window_from'])}.")
     exported = d.get("export") or {}
@@ -569,6 +700,12 @@ def render(d: dict) -> str:
                      f"{ingest.get('known', 0)} already known, "
                      f"{ingest.get('failed', 0)} failed "
                      f"({ingest.get('seconds', 0)}s).")
+        rated = ingest.get("rated") or {}
+        if rated.get("error"):
+            lines.append(f"_Star rating / pp not refreshed: {rated['error']}_")
+        elif rated.get("pp") or rated.get("stars"):
+            lines.append(f"Rated {rated.get('pp', 0)} new plays (pp) and "
+                         f"{rated.get('stars', 0)} new maps (stars).")
     if not d["n_runs"] and not ingest.get("candidates"):
         lines.append("")
         if exported.get("error"):
@@ -595,29 +732,19 @@ def render(d: dict) -> str:
     if len(d["runs"]) > 20:
         lines.append(f"| … | {len(d['runs']) - 20} more | | | | | |")
 
-    scored = [r for r in d["runs"] if r["accuracy"] is not None]
-    if scored:
-        best = max(scored, key=lambda r: r["accuracy"])
-        worst = min(scored, key=lambda r: r["accuracy"])
+    best, worst = d.get("best"), d.get("worst")
+    if best and worst:
+        def _vs(r):
+            v = r.get("vs_band_pp")
+            return f", {v:+.2f} pp vs your band median" if v is not None else ""
         lines += ["", f"Best: **{best['accuracy'] * 100:.2f}%** — {best['map']} "
-                      f"({best['mods']})  ",
+                      f"({best['mods']}{_vs(best)})  ",
                   f"Worst: **{worst['accuracy'] * 100:.2f}%** — {worst['map']} "
-                  f"({worst['mods']})"]
+                  f"({worst['mods']}{_vs(worst)})"]
 
     h = d["history"]
     lines += ["", "## Against your history", ""]
-    if h["timing_pct"] is not None:
-        lines.append(f"- timing spread: a typical play this session is better than "
-                     f"**{h['timing_pct']:.0f}%** of {h['n']} earlier runs "
-                     f"(median {h['timing_median']:.1f}% of the 300-window).")
-    if h["miss_pct"] is not None:
-        lines.append(f"- miss rate: better than **{h['miss_pct']:.0f}%** "
-                     f"(median {h['miss_median']:.1f} per 100 objects).")
-    if h["timing_pct"] is None and h["miss_pct"] is None:
-        lines.append("- not enough stored runs to compare against yet.")
-    lines.append("- aim-at-demand is not part of the digest: it needs the banded "
-                 "per-object data, which `report --history <metrics>` computes for "
-                 "one run at a time.")
+    lines += _history_lines(h)
 
     interesting = [b for b in d["maps"]
                    if b["stable"] or b["volatile"] or b["n_attempts"] > 1]
@@ -641,7 +768,7 @@ def render(d: dict) -> str:
 
 
 def _names(names, limit: int = 4) -> str:
-    names = list(names)
+    names = [labels.name(n) for n in names]
     if len(names) <= limit:
         return ", ".join(names)
     return ", ".join(names[:limit]) + f" (+{len(names) - limit} more)"

@@ -184,7 +184,8 @@ def test_map_page_shows_the_attempts_and_the_cross_attempt_block(client):
     assert r.status_code == 200
     assert "DEAFHEAVEN" in r.text
     assert "attempts" in r.text
-    assert r.text.count('href="/run/') == 3
+    table = r.text.split('id="attempts"')[1].split("</section>")[0]
+    assert table.count('href="/run/') == 3
     assert "Cross-attempt structure" in r.text
     assert "consistent weakness" in r.text or "swings" in r.text
 
@@ -196,8 +197,9 @@ def test_map_page_golden_structure(client):
     headings = [h for h in ("Attempts", "Cross-attempt structure", "Annotations")
                 if h in html]
     assert headings == ["Attempts", "Cross-attempt structure", "Annotations"]
-    # newest attempt first, with its real numbers
-    assert html.index("2026-09-20 10:00") < html.index("2026-09-10 10:00")
+    # newest attempt first in the table, with its real numbers
+    table = html.split('id="attempts"')[1]
+    assert table.index("2026-09-20 10:00") < table.index("2026-09-10 10:00")
     assert "95.00%" in html and "80.00%" in html
     # the untrusted attempt is marked, not hidden
     assert "differs" in html

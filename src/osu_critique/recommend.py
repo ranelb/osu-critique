@@ -48,9 +48,11 @@ import json
 import math
 import re
 import statistics as st
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
-from . import aimslop, blacklist, index, library
+from . import aimslop, blacklist, index, labels, library, timeutil
+from .metrics import baseline
+from .stats import median
 
 #: candidate gates (see docs/recommend.md)
 MIN_LENGTH_MS = 60_000
@@ -95,6 +97,8 @@ MIN_WINDOW_RUNS = 60
 MIN_SIDE = 20
 #: runs needed in a 0.25-star band before it gets a median
 MIN_BAND_RUNS = 5
+#: the accuracy medians' star band (finer than the miss bands: accuracy is dense)
+ACC_BAND = 0.25
 #: where the difficulty fit peaks above the comfort rating, at stretch = 1
 STRETCH_PEAK = 0.6
 #: weakness gate: the worse half's *excess miss rate* (miss rate minus your own
@@ -112,7 +116,7 @@ MIN_SPLIT_SHARE = 0.4
 #: every small difference look infinite
 EXCESS_FLOOR_PP = 0.05
 #: the star band the miss baseline is taken in, and runs it needs to exist
-MISS_BAND = 0.5
+MISS_BAND = baseline.BAND_STARS
 MIN_MISS_BAND_RUNS = 8
 
 #: ``library_beatmaps`` plus the few numbers that live in ``features_json``, pulled
@@ -145,14 +149,16 @@ def _per_object(count, n):
 #: rosu-pp's attributes; curvy paths, polygon/star walks and wide snaps from the
 #: pattern classes. A class missing from a map is a real zero (the class table is
 #: complete), not unknown; only a map with no rosu-pp attributes has no values.
+_L = labels.DIMENSIONS
 DIMENSIONS = (
-    ("aim_weight", "aim weight", lambda f: _ratio(f.get("rosu_aim"), f.get("rosu_speed"))),
-    ("speed_notes", "speed-note share",
+    ("aim_weight", _L["aim_weight"][0],
+     lambda f: _ratio(f.get("rosu_aim"), f.get("rosu_speed"))),
+    ("speed_notes", _L["speed_notes"][0],
      lambda f: _per_object(f.get("rosu_speed_notes"), f.get("n_objects"))),
-    ("slider_factor", "slider factor", lambda f: _num(f.get("rosu_slider_factor"))),
-    ("curve", "curvy paths", lambda f: _class_share(f, "cls_curve")),
-    ("polygon", "polygon and star walks", lambda f: _class_share(f, "cls_walk")),
-    ("wide_snap", "wide snaps", lambda f: _class_share(f, "cls_wide_snap")),
+    ("slider_factor", _L["slider_factor"][0], lambda f: _num(f.get("rosu_slider_factor"))),
+    ("curve", _L["curve"][0], lambda f: _class_share(f, "cls_curve")),
+    ("polygon", _L["polygon"][0], lambda f: _class_share(f, "cls_walk")),
+    ("wide_snap", _L["wide_snap"][0], lambda f: _class_share(f, "cls_wide_snap")),
 )
 
 
@@ -174,21 +180,8 @@ def _num(value):
 
 
 def _now() -> datetime:
-    return datetime.now()
-
-
-def _parse_time(value):
-    if not value:
-        return None
-    try:
-        return datetime.fromisoformat(str(value))
-    except ValueError:
-        return None
-
-
-def _days_since(value) -> float | None:
-    when = _parse_time(value)
-    return None if when is None else (_now() - when).total_seconds() / 86400.0
+    """Naive UTC, the clock of ``played_at``."""
+    return timeutil.utc_now()
 
 
 # --------------------------------------------------------------- the player --
@@ -200,7 +193,7 @@ def default_player(conn) -> str | None:
     machine. Ties fall back to the most recent play.
     """
     row = conn.execute(
-        "SELECT player, COUNT(*) AS n, MAX(played_at) AS last FROM runs "
+        "SELECT player, COUNT(*) AS n, MAX(played_at) AS last FROM plays "
         "WHERE player IS NOT NULL AND player != '' "
         "GROUP BY player ORDER BY n DESC, last DESC LIMIT 1").fetchone()
     return row["player"] if row else None
@@ -229,9 +222,9 @@ def _play_evidence(conn, player, values_by_md5) -> tuple[list, dict]:
     """
     rows = conn.execute(
         "SELECT beatmap_md5, accuracy, is_relax, failed, played_at, sr, "
-        "n_objects, counts_detected_json "
-        "FROM runs WHERE player = ? AND accuracy IS NOT NULL "
-        "ORDER BY played_at", (player,)).fetchall()
+        "n_objects, counts_detected_json, counts_recorded_json "
+        "FROM plays WHERE player = ? AND accuracy IS NOT NULL "
+        "ORDER BY played_at, run_id", (player,)).fetchall()
     plays, stats = [], {"runs": 0, "relax": 0, "no_map": 0, "no_misses": 0}
     for row in rows:
         stats["runs"] += 1
@@ -243,7 +236,12 @@ def _play_evidence(conn, player, values_by_md5) -> tuple[list, dict]:
             stats["no_map"] += 1
             continue
         sr = _num(row["sr"]) if row["sr"] is not None else values["sr"]
-        miss_rate = _miss_rate(row["n_objects"], row["counts_detected_json"])
+        # the game's own recorded counts when the replay carries them: the frame
+        # judge matches them exactly on ~64% of runs and over-counts misses by
+        # ~0.3 pp on average — most of the 0.5 pp weakness gate
+        miss_rate = _miss_rate(row["n_objects"], row["counts_recorded_json"])
+        if miss_rate is None:
+            miss_rate = _miss_rate(row["n_objects"], row["counts_detected_json"])
         if miss_rate is None:
             stats["no_misses"] += 1
         plays.append({
@@ -260,7 +258,9 @@ def _play_evidence(conn, player, values_by_md5) -> tuple[list, dict]:
 
 def _miss_rate(n_objects, counts_json) -> float | None:
     try:
-        counts = json.loads(counts_json or "{}")
+        counts = json.loads(counts_json or "null")
+        if not isinstance(counts, dict) or not counts:
+            return None
         miss = float(counts.get("miss") or 0)
     except (ValueError, TypeError):
         return None
@@ -278,12 +278,11 @@ def _window(plays: list, window_days: int = WINDOW_DAYS) -> tuple[list, str]:
     return plays, "all"
 
 
-def _median(values):
-    return float(st.median(values)) if values else None
+_median = median
 
 
 def _band_of(value, width):
-    return round(float(value) / width) * width
+    return baseline.band_of(value, width)
 
 
 def miss_band_medians(plays: list) -> dict:
@@ -292,19 +291,14 @@ def miss_band_medians(plays: list) -> dict:
     Wider bands than the accuracy medians (0.5 vs 0.25 stars) because miss rates
     are sparser: a band needs :data:`MIN_MISS_BAND_RUNS` runs before it counts.
     """
-    buckets: dict[float, list] = {}
-    for p in plays:
-        if p["sr"] is None or p["miss_rate"] is None:
-            continue
-        buckets.setdefault(_band_of(p["sr"], MISS_BAND), []).append(p["miss_rate"])
-    return {band: st.median(rates) for band, rates in buckets.items()
-            if len(rates) >= MIN_MISS_BAND_RUNS}
+    return baseline.band_medians(((p["sr"], p["miss_rate"]) for p in plays),
+                                 MISS_BAND, MIN_MISS_BAND_RUNS)
 
 
 def _correlation(a_pairs, b_pairs):
     """Pearson r over the runs where both dimensions are defined, or None."""
     shared = [(va, vb) for va, vb in ((a_pairs.get(md5), b_pairs.get(md5))
-                                     for md5 in a_pairs.keys() & b_pairs.keys())
+                                     for md5 in sorted(a_pairs.keys() & b_pairs.keys()))
               if va is not None and vb is not None]
     if len(shared) < 10:
         return None
@@ -318,7 +312,28 @@ def _correlation(a_pairs, b_pairs):
 
 
 def comfort_levels(plays: list) -> dict:
-    """``comfort_sr`` / ``ceiling_sr`` from *all* the player's history.
+    """``comfort_sr`` / ``ceiling_sr``, anchored on the last :data:`WINDOW_DAYS`.
+
+    The replayed-maps rule below runs on the recent window first and falls back
+    to all history only when the window has too few replayed maps. All-history
+    comfort lagged a player who is improving by 0.3–0.6★ (2026-12 audit: median
+    SR per quarter 5.0 → 6.0), so "comfortable" meant "last spring".
+    """
+    cutoff = (_now() - timedelta(days=WINDOW_DAYS)).isoformat()
+    recent = [p for p in plays if (p.get("played_at") or "") >= cutoff]
+    levels = _comfort_levels(recent)
+    if levels.get("enough"):
+        levels["comfort_basis"] += f", last {WINDOW_DAYS} d"
+    else:
+        levels = _comfort_levels(plays)
+        if levels["comfort_basis"]:
+            levels["comfort_basis"] += ", all history"
+    levels.pop("enough", None)
+    return levels
+
+
+def _comfort_levels(plays: list) -> dict:
+    """``comfort_sr`` / ``ceiling_sr`` from the given plays.
 
     Comfort is the median star of maps replayed :data:`MIN_REPLAYS`+ times: maps
     you stuck with are maps you can handle. The old anchor, the median of recent
@@ -331,10 +346,12 @@ def comfort_levels(plays: list) -> dict:
         if p["sr"] is not None:
             per_map.setdefault(p["beatmap_md5"], []).append(p["sr"])
     if not per_map:
-        return {"comfort_sr": None, "ceiling_sr": None, "comfort_basis": None}
+        return {"comfort_sr": None, "ceiling_sr": None, "comfort_basis": None,
+                "enough": False}
     stars = {m: float(st.median(v)) for m, v in per_map.items()}
     replayed = [stars[m] for m, v in per_map.items() if len(v) >= MIN_REPLAYS]
-    if len(replayed) >= MIN_REPLAYED_MAPS:
+    enough = len(replayed) >= MIN_REPLAYED_MAPS
+    if enough:
         replayed.sort()
         comfort = (replayed[int(REPLAYED_PERCENTILE * (len(replayed) - 1))]
                    - COMFORT_OFFSET_SR)
@@ -349,7 +366,7 @@ def comfort_levels(plays: list) -> dict:
     ordered = sorted(stars.values())
     ceiling = ordered[int(CEILING_PERCENTILE * (len(ordered) - 1))]
     return {"comfort_sr": round(comfort, 3), "ceiling_sr": round(ceiling, 3),
-            "comfort_basis": basis}
+            "comfort_basis": basis, "enough": enough}
 
 
 def skill_profile(plays: list, stats: dict, window: str,
@@ -451,6 +468,142 @@ def skill_profile(plays: list, stats: dict, window: str,
     }
 
 
+#: the weak-spot trend (OVERHAUL R5): weeks shown, the recent block the verdict
+#: compares against everything before it, and the per-side map floor. Runs on
+#: one map are not independent (map-level ICC ~0.41, design effect ~3.4), so a
+#: side's spread is taken over per-map means, never over runs.
+TREND_WEEKS = 12
+TREND_RECENT_WEEKS = 4
+TREND_MIN_MAPS = 3
+_Z95 = 1.96
+
+
+def _cluster_mean(items):
+    """``(mean, se, n_runs, n_maps)`` of residuals with each map counted once.
+
+    ``items`` are ``(md5, residual)``. The mean is over per-map means; ``se`` is
+    their standard error, None below :data:`TREND_MIN_MAPS` maps.
+    """
+    by_map: dict = {}
+    for md5, r in items:
+        by_map.setdefault(md5, []).append(r)
+    means = [st.fmean(v) for _m, v in sorted(by_map.items())]
+    if not means:
+        return None, None, 0, 0
+    mean = st.fmean(means)
+    se = (st.stdev(means) / math.sqrt(len(means))
+          if len(means) >= TREND_MIN_MAPS else None)
+    return mean, se, len(items), len(means)
+
+
+def _gap(bad, good) -> dict:
+    """The worse half minus the other, in pp, with a 95 % interval."""
+    mb, sb, nb, kb = _cluster_mean(bad)
+    mg, sg, ng, kg = _cluster_mean(good)
+    out = {"n_bad": nb, "n_good": ng, "maps_bad": kb, "maps_good": kg,
+           "gap_pp": None, "ci_pp": None, "se": None}
+    if sb is None or sg is None:
+        return out
+    se = math.sqrt(sb * sb + sg * sg)
+    out.update(gap_pp=round(100.0 * (mb - mg), 2),
+               ci_pp=round(100.0 * _Z95 * se, 2), se=se)
+    return out
+
+
+def _scored_weeks(plays: list) -> list:
+    """``(monday, play, residual)`` for every run with a band-corrected residual.
+
+    Bands come from *all* the runs given; a week is the local calendar week."""
+    bands = miss_band_medians(plays)
+    scored = []
+    for p in plays:
+        if p["miss_rate"] is None or p["sr"] is None:
+            continue
+        band = _band_of(p["sr"], MISS_BAND)
+        when = timeutil.play_local(p["played_at"])
+        if band not in bands or when is None:
+            continue
+        monday = (when - timedelta(days=when.weekday())).date()
+        scored.append((monday, p, p["miss_rate"] - bands[band]))
+    return scored
+
+
+def weekly_gap(scored: list, side, weeks: int = TREND_WEEKS) -> dict | None:
+    """The weekly gap between two halves of your runs, and whether it moved.
+
+    ``side(play)`` returns 0 for the half under test (the worse half of a
+    weakness, a tag's flagged maps), 1 for the rest, None to leave a run out.
+    Weeks are anchored on your newest run, not on today, so the output is a
+    function of the data alone. ``direction`` is ``down``/``up`` only when the
+    last :data:`TREND_RECENT_WEEKS` weeks differ from everything before by more
+    than the 95 % interval of that difference; otherwise None.
+    """
+    if not scored:
+        return None
+    last = max(m for m, _p, _r in scored)
+    starts = [last - timedelta(weeks=i) for i in range(weeks - 1, -1, -1)]
+    recent_from = last - timedelta(weeks=TREND_RECENT_WEEKS - 1)
+    per_week: dict = {}
+    recent, earlier, total = ([], []), ([], []), ([], [])
+    for monday, p, r in scored:
+        k = side(p)
+        if k is None:
+            continue
+        item = (p["beatmap_md5"], r)
+        per_week.setdefault(monday, ([], []))[k].append(item)
+        (recent if monday >= recent_from else earlier)[k].append(item)
+        total[k].append(item)
+    series = []
+    for monday in starts:
+        g = _gap(*per_week.get(monday, ([], [])))
+        g.pop("se")
+        series.append({"week": monday.isoformat(), **g})
+    rec, ear, tot = _gap(*recent), _gap(*earlier), _gap(*total)
+    change = change_ci = direction = None
+    if rec["se"] is not None and ear["se"] is not None:
+        change = round(rec["gap_pp"] - ear["gap_pp"], 2)
+        change_ci = round(100.0 * _Z95 * math.sqrt(rec["se"] ** 2 + ear["se"] ** 2), 2)
+        if change + change_ci < 0:
+            direction = "down"
+        elif change - change_ci > 0:
+            direction = "up"
+    for g in (rec, ear, tot):
+        g.pop("se")
+    return {"weeks": series, "recent": rec, "earlier": ear, "total": tot,
+            "recent_weeks": TREND_RECENT_WEEKS, "change_pp": change,
+            "change_ci_pp": change_ci, "direction": direction}
+
+
+def weakness_trends(plays: list, weaknesses: list,
+                    weeks: int = TREND_WEEKS) -> list[dict]:
+    """Is each weakness getting better? One weekly series per weak spot.
+
+    Every run (all history, not just the profile window) is put on its side of
+    the weakness's own split and scored by its band-corrected miss residual
+    against *all* your runs' band medians. A week's number is the gap between
+    the halves; it closes towards zero as the weakness does. The verdict is
+    ``weekly_gap``'s direction: ``closing`` when the recent gap is reliably
+    smaller than before, ``widening`` when larger.
+    """
+    scored = _scored_weeks(plays)
+    if not scored:
+        return []
+    out = []
+    for w in weaknesses:
+        key, split, high_bad = w["key"], w["split"], w["bad_side"] == "high"
+
+        def side(p, key=key, split=split, high_bad=high_bad):
+            v = p["values"].get(key)
+            return None if v is None else (0 if (v > split) == high_bad else 1)
+
+        g = weekly_gap(scored, side, weeks)
+        verdict = {"down": "closing", "up": "widening"}.get(
+            g["direction"], "no clear change" if g["change_pp"] is not None
+            else "not enough runs on both halves to compare")
+        out.append({"key": key, "label": w["label"], **g, "verdict": verdict})
+    return out
+
+
 def _mean_miss(plays):
     rates = [p["miss_rate"] for p in plays if p["miss_rate"] is not None]
     return float(st.fmean(rates)) if rates else 0.0
@@ -459,18 +612,13 @@ def _mean_miss(plays):
 def _band(sr) -> float | None:
     if sr is None:
         return None
-    return round(float(sr) * 4.0) / 4.0
+    return baseline.band_of(sr, ACC_BAND)
 
 
 def band_medians(plays: list) -> dict:
     """``{0.25-star band: median accuracy}`` for bands with enough runs."""
-    buckets: dict[float, list] = {}
-    for p in plays:
-        band = _band(p["sr"])
-        if band is not None:
-            buckets.setdefault(band, []).append(p["accuracy"])
-    return {band: st.median(accs) for band, accs in buckets.items()
-            if len(accs) >= MIN_BAND_RUNS}
+    return baseline.band_medians(((p["sr"], p["accuracy"]) for p in plays),
+                                 ACC_BAND, MIN_BAND_RUNS)
 
 
 # ------------------------------------------------------------- candidates --
@@ -526,8 +674,12 @@ def comfort_for(conn, player: str | None = None) -> dict:
 
 def build(outdir, player: str | None = None, limit: int = 6,
           stretch: float = 0.25, buckets=None, use_blacklist: bool = True,
-          conn=None, log_shown: bool = False, slop: str | None = None) -> dict:
+          conn=None, log_shown: bool = False, slop: str | None = None,
+          trends: bool = False) -> dict:
     """The whole recommendation, as one JSON-serialisable dict.
+
+    ``trends`` adds ``skills.trends`` (``weakness_trends``) for the dashboard;
+    off by default so ``recommend --json`` stays exactly what it was.
 
     ``slop`` filters on the owner's aimslop tag (``aimslop.py``): ``"only"`` keeps
     tagged maps, ``"hide"`` drops them, None leaves the pick untouched. The tag is
@@ -540,7 +692,7 @@ def build(outdir, player: str | None = None, limit: int = 6,
                 "recommendations": []}
     try:
         result = _build(conn, outdir, player, limit, stretch, buckets, use_blacklist,
-                        slop)
+                        slop, trends)
         if log_shown:
             log_shown_recs(outdir, result)
         return result
@@ -550,7 +702,7 @@ def build(outdir, player: str | None = None, limit: int = 6,
 
 
 def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist,
-           slop=None) -> dict:
+           slop=None, trends=False) -> dict:
     player = player or default_player(conn)
     library_rows = [dict(r) for r in conn.execute(LIBRARY_SQL)]
     if not library_rows:
@@ -574,23 +726,28 @@ def _build(conn, outdir, player, limit, stretch, buckets, use_blacklist,
     plays, stats = _play_evidence(conn, player, values_by_md5)
     windowed, window = _window(plays)
     profile = skill_profile(windowed, stats, window, all_plays=plays)
+    if trends:
+        profile["trends"] = weakness_trends(plays, profile["weaknesses"])
     bands = band_medians(plays)
     comfort = profile["comfort_sr"]
 
     # per-map attempt history for this player. `history` holds the attempts that
     # can be judged (no Relax); `played_any` is every map you touched, so a map
     # played only in Relax is *not* offered as "new" — it just cannot be
-    # classified, and saying "never played" about it would be a lie.
+    # classified, and saying "never played" about it would be a lie. History
+    # is NM only: a DT/HT/HR/EZ attempt is another map as far as the NM band
+    # median is concerned.
     history: dict[str, list] = {}
     played_any, played_recent = set(), set()
     cutoff = (_now() - timedelta(days=WINDOW_DAYS)).isoformat()
     for row in conn.execute(
-            "SELECT beatmap_md5, accuracy, failed, played_at, is_relax FROM runs "
-            "WHERE player = ? ORDER BY played_at", (player,)):
+            "SELECT beatmap_md5, accuracy, failed, played_at, is_relax, mod_family "
+            "FROM plays WHERE player = ? ORDER BY played_at, run_id", (player,)):
         played_any.add(row["beatmap_md5"])
         if (row["played_at"] or "") >= cutoff:
             played_recent.add(row["beatmap_md5"])
-        if row["is_relax"] or row["accuracy"] is None:
+        if (row["is_relax"] or row["accuracy"] is None
+                or row["mod_family"] != "NM"):
             continue
         history.setdefault(row["beatmap_md5"], []).append({
             "played_at": row["played_at"],
@@ -813,7 +970,9 @@ def log_shown_recs(outdir, result: dict) -> None:
                 last = json.loads(lines[-1])
         if last and last.get("maps") == picks and last.get("player") == result.get("player"):
             return
-        entry = {"shown_at": _now().isoformat(timespec="seconds"),
+        # explicit offset: entries before 2026-12-08 are naive local time
+        entry = {"shown_at": _now().replace(tzinfo=timezone.utc)
+                 .isoformat(timespec="seconds"),
                  "player": result.get("player"), "basis": result.get("basis"),
                  "stretch": result.get("stretch"), "maps": picks,
                  "buckets": [c["bucket"] for c in result["recommendations"]]}
@@ -821,6 +980,15 @@ def log_shown_recs(outdir, result: dict) -> None:
             fh.write(json.dumps(entry, sort_keys=True) + "\n")
     except (OSError, ValueError):
         return
+
+
+def _shown_utc(value: str) -> str:
+    """A log stamp as naive UTC: offset-carrying stamps are UTC, legacy naive
+    ones were written in local time."""
+    dt = datetime.fromisoformat(value)
+    if dt.tzinfo is None:
+        dt = dt.astimezone()                  # naive = local wall clock
+    return dt.astimezone(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
 
 
 def shown_follow_up(conn, outdir, player: str | None = None) -> list[dict]:
@@ -839,11 +1007,11 @@ def shown_follow_up(conn, outdir, player: str | None = None) -> list[dict]:
             continue
         for md5, bucket in zip(entry.get("maps") or [], entry.get("buckets") or []):
             first_shown.setdefault(md5, {"beatmap_md5": md5, "bucket": bucket,
-                                         "first_shown": entry["shown_at"]})
+                                         "first_shown": _shown_utc(entry["shown_at"])})
     out = []
     for md5, rec in sorted(first_shown.items()):
         plays = conn.execute(
-            "SELECT accuracy, failed, played_at FROM runs WHERE beatmap_md5 = ? "
+            "SELECT accuracy, failed, played_at FROM plays WHERE beatmap_md5 = ? "
             "AND played_at > ? " + ("AND player = ? " if player else "")
             + "ORDER BY played_at", (md5, rec["first_shown"])
             + ((player,) if player else ())).fetchall()

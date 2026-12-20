@@ -1,0 +1,13 @@
+{# A weekly gap sparkline: ``p`` is one ``dashboard.trend_plots`` entry. Above
+   the dashed zero line the first half misses more; whiskers are 95 %
+   intervals; the shaded block is the recent weeks the verdict reads. #}
+<svg class="wtrend-svg" viewBox="0 0 {{ p.w }} {{ p.h }}" width="{{ p.w }}" height="{{ p.h }}" role="img"
+     aria-label="weekly miss gap, {{ p.points | length }} weeks with a number">
+  <rect class="wt-recent" x="{{ p.recent_x }}" y="0" width="{{ p.w - p.recent_x }}" height="{{ p.h }}"></rect>
+  <line class="wt-zero" x1="0" x2="{{ p.w }}" y1="{{ p.zero }}" y2="{{ p.zero }}"></line>
+  {% for q in p.points %}
+    <line class="wt-ci" x1="{{ q.x }}" x2="{{ q.x }}" y1="{{ q.lo }}" y2="{{ q.hi }}"><title>week of {{ q.week }}: {{ '%+.2f' | format(q.gap_pp) }} ± {{ q.ci_pp | num(2) }} pp · runs {{ q.n_bad }}/{{ q.n_good }} · maps {{ q.maps_bad }}/{{ q.maps_good }}</title></line>
+  {% endfor %}
+  {% if p.points | length > 1 %}<polyline class="wt-line" points="{{ p.line }}"></polyline>{% endif %}
+  {% for q in p.points %}<circle class="wt-dot" cx="{{ q.x }}" cy="{{ q.y }}" r="2.2"></circle>{% endfor %}
+</svg>

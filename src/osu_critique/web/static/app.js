@@ -42,12 +42,16 @@
     const w100 = Number(canvas.dataset.w100) || 66;
     const w50 = Number(canvas.dataset.w50) || 108;
     const points = rows.filter((r) => r.error_ms != null);
-    if (!points.length) return;
+    // a miss has no hit error; it is drawn as a red tick along the top edge
+    const misses = rows.filter((r) => r.result === "miss" && r.t != null);
+    if (!points.length && !misses.length) return;
+    const times = points.concat(misses).map((r) => r.t);
 
-    const tMin = Math.min(...points.map((r) => r.t));
-    const tMax = Math.max(...points.map((r) => r.t));
+    const tMin = Math.min(...times);
+    const tMax = Math.max(...times);
     const span = Math.max(1, tMax - tMin);
     const limit = Math.max(w50 * 1.25, ...points.map((r) => Math.abs(r.error_ms)));
+    pad.t = 22;   // room for the miss ticks and the unit
 
     const x = (t) => pad.l + ((t - tMin) / span) * (w - pad.l - pad.r);
     const y = (e) => pad.t + ((limit - e) / (2 * limit)) * (h - pad.t - pad.b);
@@ -71,8 +75,24 @@
     ctx.fillStyle = "#6f6588";
     ctx.textAlign = "right";
     [limit, limit / 2, 0, -limit / 2, -limit].forEach((v) => {
-      ctx.fillText(v.toFixed(0), pad.l - 6, y(v));
+      ctx.fillText((v > 0 ? "+" : "") + v.toFixed(0), pad.l - 6, y(v));
     });
+    ctx.textAlign = "left";
+    ctx.fillText("ms", 4, 8);
+    if (misses.length) {
+      ctx.fillStyle = COLOR.miss || "#ed2d3f";
+      ctx.fillText(`miss ×${misses.length}`, pad.l + 4, 8);
+      ctx.strokeStyle = COLOR.miss || "#ed2d3f";
+      ctx.lineWidth = 2;
+      misses.forEach((r) => {
+        ctx.beginPath();
+        ctx.moveTo(x(r.t), pad.t - 8);
+        ctx.lineTo(x(r.t), pad.t - 1);
+        ctx.stroke();
+      });
+      ctx.lineWidth = 1;
+      ctx.fillStyle = "#6f6588";
+    }
     // x labels: pin the ends to their edges so the first and last are not
     // half-clipped by the canvas
     [0, 0.5, 1].forEach((f) => {

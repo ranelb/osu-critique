@@ -4,6 +4,9 @@ Written at the end of the geometry session so a fresh session (on a machine with
 osu! install and real replays) can pick it up cold. Read `docs/ROADMAP.md` and
 `docs/geometry.md` first. Order matters: each step depends on the one before it.
 
+> **Superseded as the next step (2026-12-08):** read `docs/OVERHAUL.md` first. Geometry
+> is wired into the recommender through `classes` now; the plan below is history.
+
 ## Where things stand
 
 - **Done and pushed (branch `claude/abandoned-project-review-34zxan`):**

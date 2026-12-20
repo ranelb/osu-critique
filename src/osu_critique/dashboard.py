@@ -18,9 +18,11 @@ from __future__ import annotations
 import json
 import os
 import statistics as st
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
-from . import config, recommend
+from . import config, playqueue, recommend, timeutil
+from .fsutil import write_json_atomic
+from .stats import median
 
 SETTINGS_VERSION = 1
 
@@ -28,6 +30,9 @@ SETTINGS_VERSION = 1
 #: (days for the calendar, weeks for the trend, rows for the recent list); an
 #: empty list means the widget has no window knob.
 WIDGETS = (
+    {"id": "session", "label": "last session", "windows": (), "window": None},
+    {"id": "goal", "label": "this week's goal", "windows": (), "window": None},
+    {"id": "queue", "label": "your queue", "windows": (), "window": None},
     {"id": "recommend", "label": "play next", "windows": (), "window": None},
     {"id": "weakspots", "label": "weak spots", "windows": (), "window": None},
     {"id": "trend", "label": "accuracy per week", "windows": (13, 26), "window": 26},
@@ -41,7 +46,17 @@ CARD_CHOICES = (3, 6, 9)
 SHOWN_CARDS = 3
 BUCKETS = ("new", "improver")
 
+#: weekly goal: attempts (Relax not counted) and, of those, attempts on maps on
+#: the bad side of your top weak spot. 0 switches a half off.
+GOAL_PLAY_CHOICES = (0, 10, 20, 35, 50, 80)
+GOAL_FOCUS_CHOICES = (0, 3, 5, 10, 20)
+#: past weeks shown under the goal ("did I keep it up?")
+GOAL_HISTORY_WEEKS = 4
+
 FORM_WINDOWS = (30, 90)
+#: a trend week with fewer completed plays than this is drawn faded and kept
+#: out of the median line and the "best week": four plays are not a week
+MIN_WEEK_PLAYS = 5
 
 
 def settings_path():
@@ -55,6 +70,8 @@ def defaults() -> dict:
         "stretch": 0.25,
         "cards": 3,
         "buckets": list(BUCKETS),
+        "goal_plays": 20,
+        "goal_focus": 5,
         "widgets": [{"id": w["id"], "on": True, "window": w["window"]}
                     for w in WIDGETS],
     }
@@ -78,9 +95,20 @@ def _clean_widgets(raw) -> list[dict]:
             window = _BY_ID[wid]["window"]
         out.append({"id": wid, "on": bool(item.get("on", True)),
                     "window": window if allowed else None})
-    for w in WIDGETS:                      # old file / hand edit: never blanks
-        if w["id"] not in seen:
-            out.append({"id": w["id"], "on": True, "window": w["window"]})
+    # old file / hand edit: never blanks. A widget the file predates goes in at
+    # its catalogue position (after the stored widget that precedes it there),
+    # not at the bottom: a new landing block must not land under everything.
+    for i, w in enumerate(WIDGETS):
+        if w["id"] in seen:
+            continue
+        at = 0
+        for prev in reversed(WIDGETS[:i]):
+            ids = [o["id"] for o in out]
+            if prev["id"] in ids:
+                at = ids.index(prev["id"]) + 1
+                break
+        out.insert(at, {"id": w["id"], "on": True, "window": w["window"]})
+        seen.add(w["id"])
     return out
 
 
@@ -102,6 +130,13 @@ def normalise(raw) -> dict:
     base["cards"] = cards if cards in CARD_CHOICES else base["cards"]
     picked = [b for b in (raw.get("buckets") or []) if b in BUCKETS]
     base["buckets"] = picked or list(BUCKETS)
+    for key, choices in (("goal_plays", GOAL_PLAY_CHOICES),
+                         ("goal_focus", GOAL_FOCUS_CHOICES)):
+        try:
+            value = int(raw.get(key, base[key]))
+        except (TypeError, ValueError):
+            value = base[key]
+        base[key] = value if value in choices else base[key]
     base["widgets"] = _clean_widgets(raw.get("widgets"))
     return base
 
@@ -119,15 +154,7 @@ def save(settings: dict) -> dict:
     """Write the settings atomically (0600: it holds a player name, nothing more)."""
     doc = normalise(settings)
     doc["schema_version"] = SETTINGS_VERSION
-    target = settings_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(doc, indent=2) + "\n")
-    os.replace(tmp, target)
-    try:
-        target.chmod(0o600)
-    except OSError:
-        pass
+    write_json_atomic(settings_path(), doc, mode=0o600)
     return doc
 
 
@@ -151,8 +178,7 @@ def _mean(values):
     return float(st.fmean(values)) if values else None
 
 
-def _median(values):
-    return float(st.median(values)) if values else None
+_median = median
 
 
 def player_for(conn, settings: dict) -> str | None:
@@ -168,7 +194,7 @@ def player_for(conn, settings: dict) -> str | None:
 
 def _play_rows(conn, player, since: str | None = None, limit: int | None = None):
     sql = ("SELECT run_id, beatmap_md5, map_name, played_at, accuracy, ur, pp, "
-           "mod_string, is_relax FROM runs WHERE player = ? "
+           "mod_string, mod_family, is_relax, failed FROM plays WHERE player = ? "
            "AND accuracy IS NOT NULL")
     args: list = [player]
     if since:
@@ -180,25 +206,39 @@ def _play_rows(conn, player, since: str | None = None, limit: int | None = None)
     return conn.execute(sql, args).fetchall()
 
 
+def _normal(rows) -> list:
+    """Completed non-Relax plays: the only ones an accuracy mean may mix."""
+    return [r for r in rows if not r["is_relax"] and not r["failed"]]
+
+
+def _urs(rows) -> list:
+    """UR on the player's clock only: DT/HT UR is on the map clock and Relax UR
+    is not a tap measure, so neither is mixed into a median."""
+    return [r["ur"] for r in _normal(rows)
+            if r["ur"] is not None and r["mod_family"] not in ("DT", "HT")]
+
+
 def _cutoff(days: int) -> str:
-    return (datetime.now() - timedelta(days=days)).isoformat()
+    return timeutil.utc_cutoff(days)
 
 
 def form(conn, player) -> dict:
-    """Plays, accuracy, UR and pp for the two macro windows."""
+    """Plays, accuracy and UR for the two macro windows.
+
+    No pp: a sum of pp over every attempt means nothing (OVERHAUL R3)."""
     out = {}
     for days in FORM_WINDOWS:
         rows = _play_rows(conn, player, since=_cutoff(days))
-        accs = [r["accuracy"] for r in rows]
-        urs = [r["ur"] for r in rows if r["ur"] is not None]
-        pp = sum(r["pp"] for r in rows if r["pp"] is not None)
+        accs = [r["accuracy"] for r in _normal(rows)]
+        urs = _urs(rows)
         out[str(days)] = {
             "days": days,
             "plays": len(rows),
             "accuracy": round(100.0 * _mean(accs), 2) if accs else None,
             "accuracy_median": round(100.0 * _median(accs), 2) if accs else None,
+            "accuracy_n": len(accs),
             "ur": round(_median(urs), 1) if urs else None,
-            "pp": round(pp, 1) if pp else None,
+            "ur_n": len(urs),
             "maps": len({r["beatmap_md5"] for r in rows}),
         }
     return out
@@ -215,8 +255,9 @@ def hero(conn, player) -> dict | None:
         return None
     last = rows[0]
     figures = form(conn, player)
-    when = _parse(last["played_at"])
-    days = max(0, (datetime.now() - when).days) if when else None
+    when = timeutil.play_local(last["played_at"])
+    # local calendar days: a play at 22:01 yesterday is "1 d ago", not "today"
+    days = max(0, (datetime.now().date() - when.date()).days) if when else None
     return {
         "player": player,
         "last_days": days,
@@ -233,12 +274,94 @@ def hero(conn, player) -> dict | None:
     }
 
 
+#: a silence longer than this ends a session (play-to-play, start times)
+SESSION_GAP_MINUTES = 30
+#: how far back the session walk looks; a longer session is cut, and says so
+SESSION_MAX_RUNS = 200
+
+_SESSION_COLUMNS = ("run_id, beatmap_md5, map_name, played_at, accuracy, mod_string, "
+                    "mod_family, is_relax, failed, trust_ok, sr, ur_pct_of_300, "
+                    "n_objects, counts_recorded_json")
+
+
+def session(conn, player, gap_minutes: int = SESSION_GAP_MINUTES) -> dict | None:
+    """The player's most recent session, each run against its own band.
+
+    A session is the newest play and every earlier one reachable with gaps
+    under ``gap_minutes``. Each run is ranked against the player's *earlier*
+    runs in the same mod family and star band (:class:`metrics.baseline.Baseline`),
+    so an evening of easy maps is not "a great session". Relax, failed and
+    untrusted runs are listed but not scored. Read-only: built from the index.
+    """
+    from .metrics import baseline
+
+    rows = conn.execute(
+        f"SELECT {_SESSION_COLUMNS} FROM plays WHERE player = ? "
+        "AND played_at IS NOT NULL ORDER BY played_at DESC, run_id DESC LIMIT ?",
+        (player, SESSION_MAX_RUNS + 1)).fetchall()
+    if not rows:
+        return None
+    picked = [rows[0]]
+    for row in rows[1:]:
+        newer = timeutil.play_utc(picked[-1]["played_at"])
+        older = timeutil.play_utc(row["played_at"])
+        if newer is None or older is None:
+            break
+        if (newer - older).total_seconds() >= gap_minutes * 60:
+            break
+        picked.append(row)
+    cut = len(picked) > SESSION_MAX_RUNS
+    picked = picked[:SESSION_MAX_RUNS]
+    base = baseline.load(conn, player)
+    runs, scored = [], []
+    for row in picked:
+        scorable = bool(row["trust_ok"]) and not row["is_relax"] and not row["failed"]
+        cmp = base.compare(row) if scorable else None
+        if scorable:
+            scored.append(row)
+        why = None
+        if not scorable:
+            why = ("relax" if row["is_relax"] else "failed" if row["failed"]
+                   else "counts differ")
+        runs.append({
+            "run_id": row["run_id"], "beatmap_md5": row["beatmap_md5"],
+            "map": row["map_name"], "played_at": row["played_at"],
+            "when": timeutil.play_label(row["played_at"]),
+            "accuracy": row["accuracy"], "mods": row["mod_string"] or "NM",
+            "sr": row["sr"], "unscored": why,
+            "timing": _cell(cmp, "timing"), "miss": _cell(cmp, "miss"),
+        })
+    first, last = picked[-1]["played_at"], picked[0]["played_at"]
+    start, end = timeutil.play_utc(first), timeutil.play_utc(last)
+    minutes = round((end - start).total_seconds() / 60) if start and end else None
+    return {
+        "player": player, "gap_minutes": gap_minutes, "cut": cut,
+        "start": timeutil.play_label(first), "end": timeutil.play_label(last),
+        "minutes": minutes, "n_runs": len(runs), "n_scored": len(scored),
+        "maps": len({r["beatmap_md5"] for r in picked}),
+        "runs": runs, "summary": base.session(scored),
+    }
+
+
+def _cell(cmp, name):
+    """One run's figure for one scalar: a percentile, "too few", or nothing."""
+    if cmp is None:
+        return None
+    block = cmp[name]
+    if block["value"] is None:
+        return None
+    if not block["enough"]:
+        return {"pct": None, "n": block["n"]}
+    return {"pct": block["better_than_pct"], "n": block["n"],
+            "residual": block["residual"]}
+
+
 def trend(conn, player, weeks: int) -> dict:
     """Mean accuracy per calendar week (Mon-start) and the median UR of that week."""
     cutoff = _cutoff(weeks * 7 + 7)
     buckets: dict[str, list] = {}
     for row in _play_rows(conn, player, since=cutoff):
-        when = _parse(row["played_at"])
+        when = timeutil.play_local(row["played_at"])   # local Monday weeks
         if when is None:
             continue
         start = (when - timedelta(days=when.weekday())).date().isoformat()
@@ -246,20 +369,24 @@ def trend(conn, player, weeks: int) -> dict:
     points = []
     for start in sorted(buckets):
         rows = buckets[start]
-        accs = [r["accuracy"] for r in rows]
-        urs = [r["ur"] for r in rows if r["ur"] is not None]
+        accs = [r["accuracy"] for r in _normal(rows)]
+        urs = _urs(rows)
         points.append({
             "week": start,
             "plays": len(rows),
+            "n": len(accs),
+            "thin": len(accs) < MIN_WEEK_PLAYS,
             "accuracy": round(100.0 * _mean(accs), 2) if accs else None,
             "ur": round(_median(urs), 1) if urs else None,
+            "ur_n": len(urs),
         })
     points = points[-weeks:]
     # precompute the plot: a template should not be doing arithmetic on axes
     accs = [p["accuracy"] for p in points if p["accuracy"] is not None]
     lo, hi = (min(accs), max(accs)) if accs else (0.0, 1.0)
     span = max(hi - lo, 2.0)                       # a flat week is not a dramatic one
-    median = round(_median(accs), 2) if accs else None
+    solid = [p for p in points if p["accuracy"] is not None and not p["thin"]]
+    median = round(_median([p["accuracy"] for p in solid]), 2) if solid else None
     n = len(points)
     for i, pnt in enumerate(points):
         pnt["x"] = round(100.0 * i / (n - 1), 2) if n > 1 else 50.0
@@ -267,10 +394,11 @@ def trend(conn, player, weeks: int) -> dict:
         pnt["y"] = round(100.0 * (hi - acc) / span, 2)
         # the colour of a dot is the verdict: at or above your own median or not
         pnt["under"] = (median is not None and pnt["accuracy"] is not None
-                        and pnt["accuracy"] < median)
+                        and not pnt["thin"] and pnt["accuracy"] < median)
     return {"weeks": weeks, "points": points, "lo": round(lo, 1), "hi": round(hi, 1),
             "median": median, "plays": sum(p["plays"] for p in points),
-            "best": max(points, key=lambda p: p["accuracy"] or 0) if points else None}
+            "min_week": MIN_WEEK_PLAYS,
+            "best": max(solid, key=lambda p: p["accuracy"]) if solid else None}
 
 
 def library_state(conn) -> dict:
@@ -298,20 +426,226 @@ def build(conn, outdir, settings: dict, slop: str | None = None) -> dict:
     on = {w["id"] for w in enabled(settings)}
     windows = {w["id"]: w["window"] for w in settings["widgets"]}
     data: dict = {"hero": hero(conn, player)}
+    # digest health and the "not analysed yet" count are read on every load:
+    # a failing ingest is the headline, whichever widgets are switched on
+    from . import digest
+
+    data["pending"] = digest.pending(outdir)
+    if "session" in on:
+        data["session"] = session(conn, player)
     if "trend" in on:
         data["trend"] = trend(conn, player, windows.get("trend") or 26)
+    # the recommend cards say "queued" too, so the queue is read for either
+    if on & {"queue", "recommend"}:
+        data["queue"] = playqueue.view(outdir, conn, player)
     # the recommender produces the profile and the cards in one pass; only pay
     # for it when a widget actually shows either half of it
-    if on & {"weakspots", "recommend"}:
-        result = recommend.build(
-            outdir, player=player, limit=settings["cards"],
-            stretch=settings["stretch"], buckets=settings["buckets"], conn=conn,
-            log_shown=True, slop=slop)
+    if on & {"weakspots", "recommend", "goal"}:
+        result = cached_recommend(
+            outdir, conn, player=player, limit=settings["cards"],
+            stretch=settings["stretch"], buckets=settings["buckets"],
+            slop=slop, trends=bool(on & {"weakspots", "goal"}))
         data["skills"] = result.get("skills") or {}
+        if data["skills"].get("trends"):
+            data["skills"]["trend_plots"] = trend_plots(data["skills"]["trends"])
         data["recommend"] = result
+    if "goal" in on:
+        data["goal"] = weekly_goal(conn, player, settings, data.get("skills") or {})
     return {"player": player, "widgets": enabled(settings), "data": data,
             "library": library, "settings": settings,
             "shown_cards": SHOWN_CARDS}
+
+
+# ---------------------------------------------------------- weekly goal --
+
+def week_starts(now_local: datetime | None = None,
+                weeks: int = GOAL_HISTORY_WEEKS + 1) -> list[datetime]:
+    """Local Mondays 00:00, this week first, as naive local datetimes.
+
+    Built from naive local dates and converted one by one, so a week that
+    crosses a DST change still starts at local midnight.
+    """
+    now_local = now_local or datetime.now()
+    monday = datetime(now_local.year, now_local.month, now_local.day) \
+        - timedelta(days=now_local.weekday())
+    return [monday - timedelta(days=7 * k) for k in range(weeks)]
+
+
+def _to_utc(local_naive: datetime) -> str:
+    """A naive local time as the naive-UTC iso string ``played_at`` uses."""
+    return (local_naive.astimezone(timezone.utc).replace(tzinfo=None)
+            .isoformat(timespec="seconds"))
+
+
+def _bad_side_md5s(conn, md5s, weakness) -> set:
+    """Which of ``md5s`` sit on the bad side of ``weakness``'s split.
+
+    Same rule as :func:`recommend.weakness_trends`: above the split is bad when
+    ``bad_side`` is "high". A map the library has no features for counts as
+    neither side.
+    """
+    if not weakness or not md5s or weakness.get("split") is None:
+        return set()
+    high_bad = weakness.get("bad_side") == "high"
+    out = set()
+    md5s = sorted(md5s)
+    for i in range(0, len(md5s), 500):
+        chunk = md5s[i:i + 500]
+        rows = conn.execute(
+            recommend.LIBRARY_SQL + " AND beatmap_md5 IN (%s)" % ",".join("?" * len(chunk)),
+            chunk).fetchall()
+        for row in rows:
+            v = recommend._dimension_values(dict(row)).get(weakness["key"])
+            if v is not None and (v > weakness["split"]) == high_bad:
+                out.add(row["beatmap_md5"])
+    return out
+
+
+def weekly_goal(conn, player, settings: dict, skills: dict,
+                now_local: datetime | None = None) -> dict:
+    """This week against the goal, and whether the last few weeks met theirs.
+
+    Weeks run Monday to Sunday in local time. An attempt is any play without
+    Relax (fails count: you sat down and played). A focus attempt is one on a
+    map on the bad side of your top weak spot. Past weeks are judged against
+    today's goal, so changing it in settings rewrites the history row: it is a
+    mirror, not a ledger.
+    """
+    goal_plays = int(settings.get("goal_plays") or 0)
+    goal_focus = int(settings.get("goal_focus") or 0)
+    weakness = ((skills or {}).get("weaknesses") or [None])[0]
+    starts = week_starts(now_local)
+    bounds = [_to_utc(s) for s in starts]
+    rows = conn.execute(
+        "SELECT beatmap_md5, played_at, failed FROM plays "
+        "WHERE player = ? AND played_at >= ? AND NOT is_relax ORDER BY played_at",
+        (player, bounds[-1])).fetchall()
+    bad = _bad_side_md5s(conn, {r["beatmap_md5"] for r in rows}, weakness)
+    weeks = []
+    for k, start in enumerate(starts):
+        lo = bounds[k]
+        hi = bounds[k - 1] if k else None
+        mine = [r for r in rows if r["played_at"] >= lo and (hi is None or r["played_at"] < hi)]
+        attempts = len(mine)
+        focus = sum(1 for r in mine if r["beatmap_md5"] in bad)
+        plays_ok = goal_plays == 0 or attempts >= goal_plays
+        focus_ok = goal_focus == 0 or weakness is None or focus >= goal_focus
+        days = {timeutil.play_local(r["played_at"]).date() for r in mine
+                if timeutil.play_local(r["played_at"]) is not None}
+        weeks.append({"start": start.date().isoformat(),
+                      "label": start.strftime("%d %b"),
+                      "attempts": attempts, "focus": focus,
+                      "completed": sum(1 for r in mine if not r["failed"]),
+                      "days": len(days), "met": plays_ok and focus_ok})
+    this = weeks[0]
+    today = (now_local or datetime.now()).date()
+    trend_row = None
+    if weakness:
+        trend_row = next((t for t in (skills.get("trends") or [])
+                          if t.get("key") == weakness["key"]), None)
+    return {
+        "goal_plays": goal_plays, "goal_focus": goal_focus,
+        "off": goal_plays == 0 and goal_focus == 0,
+        **{k: this[k] for k in ("attempts", "focus", "completed", "days", "met")},
+        "days_left": 6 - today.weekday(),
+        "weakness": ({"key": weakness["key"], "label": weakness.get("label"),
+                      "bad_side": weakness.get("bad_side"),
+                      "verdict": (trend_row or {}).get("verdict")}
+                     if weakness else None),
+        "history": weeks[1:],
+    }
+
+
+# ------------------------------------------------------- the build cache --
+
+#: ``key -> result``; a handful of entries (settings or the slop filter vary)
+_BUILD_CACHE: dict = {}
+_BUILD_CACHE_SIZE = 4
+
+
+def _stamp(path) -> tuple | None:
+    try:
+        st_ = os.stat(path)
+    except OSError:
+        return None
+    return st_.st_mtime_ns, st_.st_size
+
+
+def _build_key(outdir, kwargs: dict) -> tuple:
+    """Everything ``recommend.build`` reads, as one hashable value.
+
+    The index (its WAL too: a CLI write may not touch the main file yet), the
+    blacklist and the aimslop model are files, so their mtime+size stand in for
+    their content. The windows ("last 90 days") move with the clock, so the
+    UTC hour is part of the key: a cached build is at most an hour behind it.
+    """
+    from . import aimslop, blacklist, index
+
+    db = index.db_path(outdir)
+    files = (db, db.with_name(db.name + "-wal"), blacklist.path(outdir),
+             aimslop.model_path(outdir))
+    hour = timeutil.utc_now().strftime("%Y-%m-%dT%H")
+    return (str(outdir), tuple(_stamp(f) for f in files), hour,
+            json.dumps(kwargs, sort_keys=True, default=str))
+
+
+def cached_recommend(outdir, conn, **kwargs) -> dict:
+    """``recommend.build`` once per change of its inputs, not once per GET.
+
+    The build costs ~0.7 s on a real library and ``/`` is reloaded constantly
+    (every launch used to redirect back to it). A hit skips the shown-log too:
+    the picks are the ones already logged. The caller gets a copy, since the
+    page adds geometry to it.
+    """
+    import copy
+
+    key = _build_key(outdir, kwargs)
+    hit = _BUILD_CACHE.get(key)
+    if hit is None:
+        hit = recommend.build(outdir, conn=conn, log_shown=True, **kwargs)
+        if len(_BUILD_CACHE) >= _BUILD_CACHE_SIZE:
+            _BUILD_CACHE.pop(next(iter(_BUILD_CACHE)))
+        _BUILD_CACHE[key] = hit
+    return copy.deepcopy(hit)
+
+
+#: the weak-spot sparkline's box (SVG user units); the page draws it as given
+TREND_W, TREND_H, TREND_PAD = 240, 64, 6
+
+
+def trend_plots(trends: list) -> dict:
+    """``{key: geometry}`` for the weak-spot trend sparklines.
+
+    One shared y scale for every weak spot (symmetric around zero, the line
+    where the halves miss alike), so two sparklines can be compared by eye.
+    Weeks with no number are gaps, not zeros.
+    """
+    reach = max([abs(w["gap_pp"]) + w["ci_pp"] for t in trends for w in t["weeks"]
+                 if w["gap_pp"] is not None] or [1.0])
+    reach = max(reach, 1.0)
+    mid = TREND_H / 2
+    scale = (mid - TREND_PAD) / reach
+
+    def y(v):
+        return round(mid - v * scale, 1)
+
+    plots = {}
+    for t in trends:
+        n = len(t["weeks"])
+        step = (TREND_W - 2 * TREND_PAD) / max(1, n - 1)
+        points = []
+        for i, w in enumerate(t["weeks"]):
+            if w["gap_pp"] is None:
+                continue
+            points.append({"x": round(TREND_PAD + i * step, 1), "y": y(w["gap_pp"]),
+                           "lo": y(w["gap_pp"] - w["ci_pp"]),
+                           "hi": y(w["gap_pp"] + w["ci_pp"]), **w})
+        recent_x = round(TREND_PAD + (n - t["recent_weeks"]) * step - step / 2, 1)
+        plots[t["key"]] = {"w": TREND_W, "h": TREND_H, "zero": y(0.0),
+                           "points": points, "recent_x": recent_x,
+                           "line": " ".join(f"{p['x']},{p['y']}" for p in points),
+                           "reach": round(reach, 1)}
+    return plots
 
 
 def toc(page: dict) -> list[dict]:
@@ -321,7 +655,9 @@ def toc(page: dict) -> list[dict]:
     for widget in page.get("widgets") or []:
         wid = widget["id"]
         count = None
-        if wid == "recommend":
+        if wid == "queue":
+            count = len((data.get("queue") or {}).get("items") or []) or None
+        elif wid == "recommend":
             count = min(SHOWN_CARDS,
                         len((data.get("recommend") or {}).get("recommendations") or []))
         out.append({"id": f"w-{wid}", "label": _BY_ID[wid]["label"], "count": count})

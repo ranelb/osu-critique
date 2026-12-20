@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import statistics as st
+import sqlite3
 import sys
 import time
 import warnings
@@ -42,6 +42,8 @@ from .metrics.classes import class_keys
 from .metrics.patterns import add_pattern_labels
 from .metrics.structure import annotate, beat_at_fn
 from .metrics.streams import find_runs
+from .stats import median, percentile
+
 
 #: bump when a feature's definition changes: rows are re-extracted on next scan
 FEATURE_VERSION = 4   # 2: geometry + tempo block; 3: rosu-pp attributes + pattern-class shares; 4: slop block
@@ -67,14 +69,14 @@ def sources(extra=None) -> list[tuple[str, Path]]:
         files = lazer_files()
         if files and Path(files).is_dir():
             found.append(("lazer", Path(files)))
-    except Exception as exc:                      # a missing install is not an error
+    except (OSError, TypeError, ValueError) as exc:  # no install, or a malformed config value
         print(f"  ! lazer store unavailable: {exc}", file=sys.stderr)
     for label, getter in (("maps", maps_dir), ("stable", stable_songs)):
         try:
             path = getter()
             if path and Path(path).is_dir():
                 found.append((label, Path(path)))
-        except Exception:
+        except (OSError, TypeError, ValueError):  # unreadable path or malformed config value
             pass
     return found
 
@@ -125,11 +127,6 @@ def _rosu_attrs(path) -> dict | None:
             "speed_difficult_strain_count": num(a.speed_difficult_strain_count, 2)}
 
 
-def _stars(path) -> float | None:
-    attrs = _rosu_attrs(path)
-    return attrs["stars"] if attrs else None
-
-
 def class_shares(objs) -> dict:
     """Share of the map's objects in each pattern class (``metrics/classes.py``).
 
@@ -149,8 +146,7 @@ def class_shares(objs) -> dict:
         "keys": {k: _share(v, n) for k, v in sorted(keys.items())}}
 
 
-def _median(values):
-    return float(st.median(values)) if values else None
+_median = median
 
 
 def _share(n, total):
@@ -291,10 +287,7 @@ def extract(path, md5: str | None = None, want_sr: bool = True) -> dict:
     return feats
 
 
-def _pct(values, pct):
-    ordered = sorted(values)
-    i = min(len(ordered) - 1, max(0, int(round((pct / 100.0) * (len(ordered) - 1)))))
-    return ordered[i]
+_pct = percentile
 
 
 #: columns of ``library_beatmaps`` filled from a feature dict (rest go to JSON)
@@ -444,7 +437,6 @@ def online_statuses(path=None) -> tuple[dict, dict]:
     Read-only, offline, and empty when the file is missing or unreadable. Only
     statuses in :data:`ONLINE_STATUS` come back; everything else is unknown.
     """
-    import sqlite3
 
     from . import config
     try:
@@ -557,7 +549,7 @@ def summary(conn) -> dict | None:
         marker = conn.execute(
             "SELECT value FROM meta WHERE key = 'library_scanned_at'").fetchone()
         n = conn.execute("SELECT COUNT(*) FROM library_beatmaps").fetchone()[0]
-    except Exception:
+    except sqlite3.Error:                  # an index older than the library tables
         return None
     if not marker or not n:
         return None

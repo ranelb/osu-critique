@@ -19,6 +19,9 @@ SAMPLE = json.loads((Path(__file__).parent.parent / "examples"
                      / "sample_metrics.json").read_text())
 
 
+EARLIER = "2026-08-01T10:00:00"
+
+
 def run(tag, *, ur_pct=50.0, miss=0, n=200, aim_band=0.40, md5="m" * 32,
         played="2026-09-01T10:00:00", ceiling=None, ur=None, windows=None):
     """A realistic metrics dict (the shipped sample) with the fields tuned."""
@@ -78,7 +81,7 @@ def test_better_than_counts_the_runs_this_one_beats():
 
 def test_history_excludes_the_run_itself_and_needs_enough_runs():
     me = run("me", ur_pct=20.0)
-    others = [run(f"o{i}", ur_pct=50.0 + i) for i in range(9)]
+    others = [run(f"o{i}", ur_pct=50.0 + i, played=EARLIER) for i in range(9)]
     block = B.history_report(me, [("me", me)] + [(f"o{i}", m) for i, m in enumerate(others)])
     assert block["n_runs"] == 9
     ts = block["metrics"]["timing_spread"]
@@ -86,17 +89,18 @@ def test_history_excludes_the_run_itself_and_needs_enough_runs():
     assert ts["better_than_pct"] == pytest.approx(100.0)
     assert "better than" in block["verdict"]
 
-    thin = B.history_report(me, [("me", me), ("x", run("x"))])
+    thin = B.history_report(me, [("me", me), ("x", run("x", played=EARLIER))])
     assert thin["metrics"]["timing_spread"]["enough"] is False
     assert "not enough stored runs" in thin["verdict"]
 
 
 def test_describe_renders_every_metric():
     me = run("me", ur_pct=20.0, miss=0, aim_band=0.30)
-    rows = [("me", me)] + [(f"o{i}", run(f"o{i}", ur_pct=60.0, miss=8, aim_band=0.5))
+    rows = [("me", me)] + [(f"o{i}", run(f"o{i}", ur_pct=60.0, miss=8, aim_band=0.5,
+                                                    played=EARLIER))
                            for i in range(9)]
     lines = B.describe(B.history_report(me, rows))
-    assert lines[0].startswith("AGAINST YOUR HISTORY (9 stored runs")
+    assert lines[0].startswith("AGAINST YOUR HISTORY (9 earlier NM runs, any star rating")
     body = "\n".join(lines)
     assert "timing spread" in body and "miss rate" in body
     assert "0.5-2.0 px/ms demand" in body
@@ -111,6 +115,43 @@ def test_the_same_run_is_identified_by_replay_hash_not_tag():
     assert block["n_runs"] == 0          # the only stored run *is* this one
 
 
+def test_history_is_earlier_runs_of_the_same_family_and_band_only():
+    """OVERHAUL R3: a run is scored against strictly earlier runs of its own
+    mod family and 0.5-star band, never against what came after it."""
+    me = run("me", ur_pct=20.0)
+    srs = {"me-replay": 4.0}
+    rows = [("me", me)]
+    for i in range(B.MIN_RUNS):
+        rows.append((f"ok{i}", run(f"ok{i}", played=EARLIER)))
+        srs[f"ok{i}-replay"] = 4.1                     # same 4.0★ band
+    rows.append(("later", run("later", played="2026-10-01T10:00:00")))
+    srs["later-replay"] = 4.0
+    rows.append(("hard", run("hard", played=EARLIER)))
+    srs["hard-replay"] = 5.0                           # other band
+    dt = run("dt", played=EARLIER)
+    dt["mods"] = {**dt.get("mods", {}), "DT": True}
+    rows.append(("dt", dt))
+    srs["dt-replay"] = 4.0                             # other family
+    rx = run("rx", played=EARLIER)
+    rx["mods"] = {**rx.get("mods", {}), "RX": True}
+    rows.append(("rx", rx))
+    srs["rx-replay"] = 4.0                             # Relax never counts
+    block = B.history_report(me, rows, srs=srs)
+    assert block["n_runs"] == B.MIN_RUNS
+    assert block["family"] == "NM" and block["band"] == pytest.approx(4.0)
+    assert block["metrics"]["timing_spread"]["enough"] is True
+    # one fewer in the band and it is "too few", not a guess
+    block = B.history_report(me, rows[:-5] + rows[-4:], srs=srs)
+    assert block["n_runs"] == B.MIN_RUNS - 1
+    assert block["metrics"]["timing_spread"]["enough"] is False
+
+
+def test_band_of_matches_the_old_quarter_star_rounding():
+    for sr in (3.12, 3.13, 3.875, 4.374, 5.5, 6.24):
+        assert B.band_of(sr, 0.25) == round(sr * 4) / 4
+        assert B.band_of(sr, 0.5) == round(sr * 2) / 2
+
+
 # ----------------------------------------------------------------- cli -----
 
 def _write(dirpath, tag, **kw):
@@ -121,12 +162,12 @@ def _write(dirpath, tag, **kw):
 
 def test_cli_report_adds_the_history_section(tmp_path, capsys):
     for i in range(9):
-        _write(tmp_path, f"old{i}", ur_pct=60.0 + i)
+        _write(tmp_path, f"old{i}", ur_pct=60.0 + i, played=EARLIER)
     me = _write(tmp_path, "mine", ur_pct=20.0)
     assert main(["report", str(tmp_path / "mine_metrics.json"),
                  "--history", str(tmp_path)]) == 0
     out = capsys.readouterr().out
-    assert "AGAINST YOUR HISTORY (9 stored runs" in out
+    assert "AGAINST YOUR HISTORY (9 earlier NM runs" in out
     assert "better than" in out
     # and it can be turned off
     assert main(["report", str(tmp_path / "mine_metrics.json"),

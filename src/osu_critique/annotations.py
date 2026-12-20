@@ -18,11 +18,12 @@ See ``docs/annotations.md``.
 from __future__ import annotations
 
 import json
-import os
 import re
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
+
+from .fsutil import write_json_atomic
 
 SIDECAR_VERSION = 1
 SCOPES = ("map", "run")
@@ -70,13 +71,9 @@ def load(outdir, beatmap_md5: str) -> dict:
 def save(outdir, beatmap_md5: str, doc: dict) -> Path:
     """Atomic write: a crash mid-save must not truncate someone's notes."""
     dest = sidecar_path(outdir, beatmap_md5)
-    dest.parent.mkdir(parents=True, exist_ok=True)
     payload = {"schema_version": SIDECAR_VERSION, "beatmap_md5": beatmap_md5,
                "notes": doc.get("notes", [])}
-    tmp = dest.with_suffix(".json.part")
-    tmp.write_text(json.dumps(payload, indent=1, ensure_ascii=False,
-                              sort_keys=True) + "\n")
-    os.replace(tmp, dest)
+    write_json_atomic(dest, payload, indent=1, ensure_ascii=False, sort_keys=True)
     return dest
 
 

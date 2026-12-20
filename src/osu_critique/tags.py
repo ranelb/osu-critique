@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import math
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -362,7 +363,7 @@ def has_table(conn) -> bool:
 def _meta(conn, key):
     try:
         row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
-    except Exception:
+    except sqlite3.Error:                  # an index without the meta table yet
         return None
     return row[0] if row else None
 
@@ -423,20 +424,32 @@ def distribution(conn, tag_id: str, buckets: int = 10) -> dict:
         for i, n in enumerate(bins)]}
 
 
-def top_maps(conn, tag_id: str, limit: int = 10) -> list[dict]:
+def top_maps(conn, tag_id: str, limit: int = 10, sr_min: float | None = None,
+             sr_max: float | None = None) -> list[dict]:
     """The maps most strongly carrying a tag, with the explanation that was
-    stored with them (what the page prints so a value is checkable)."""
+    stored with them (what the page prints so a value is checkable).
+
+    ``sr_min``/``sr_max`` bound the star rating: unbounded, the strongest
+    "jumpy" maps are 0.1★ test maps and 116★ aspire jokes, which say nothing
+    about the tag. A map with no SR is left out whenever a bound is given."""
     if not has_table(conn):
         return []
     tag = get(tag_id)
     order = "t.label, t.beatmap_md5" if tag.type == "label" \
         else "t.value DESC, t.beatmap_md5"
+    where, args = ["t.tag_id = ?"], [tag_id]
+    if sr_min is not None:
+        where.append("l.sr >= ?")
+        args.append(sr_min)
+    if sr_max is not None:
+        where.append("l.sr <= ?")
+        args.append(sr_max)
     out = []
     for r in conn.execute(
             "SELECT t.beatmap_md5, t.value, t.flag, t.label, t.explain_json, "
             "l.title, l.artist, l.version, l.sr FROM map_tags t "
             "JOIN library_beatmaps l ON l.beatmap_md5 = t.beatmap_md5 "
-            f"WHERE t.tag_id = ? ORDER BY {order} LIMIT ?", (tag_id, limit)):
+            f"WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?", (*args, limit)):
         try:
             why = json.loads(r["explain_json"] or "{}").get("text", "")
         except (ValueError, TypeError):
@@ -445,6 +458,82 @@ def top_maps(conn, tag_id: str, limit: int = 10) -> list[dict]:
                     "flag": r["flag"], "label": r["label"], "why": why,
                     "title": r["title"], "artist": r["artist"],
                     "version": r["version"], "sr": r["sr"]})
+    return out
+
+
+# ------------------------------------------------------------ your misses --
+
+#: the default SR window of the tag pages' map lists, around your comfort level
+SR_BELOW_COMFORT = 1.5
+SR_ABOVE_CEILING = 1.0
+#: with no comfort level (no runs yet), a range that excludes test and joke maps
+SR_FALLBACK = (1.0, 10.0)
+
+
+def sr_window(conn, player: str | None) -> tuple[float, float]:
+    """``(floor, ceiling)`` for map lists: comfort − 1.5★ .. ceiling + 1★."""
+    from . import recommend
+
+    c = recommend.comfort_for(conn, player)
+    if c.get("comfort_sr") is None:
+        return SR_FALLBACK
+    low = max(0.0, c["comfort_sr"] - SR_BELOW_COMFORT)
+    high = (c.get("ceiling_sr") or c["comfort_sr"]) + SR_ABOVE_CEILING
+    return round(low, 1), round(high, 1)
+
+
+def player_view(conn, player: str | None, tag_ids=None) -> dict:
+    """Your miss rate on flagged vs unflagged maps, over time, per bool tag.
+
+    This is the question a tag page should answer ("do jumpy maps cost me,
+    and less than they used to?"); the library diagnostics (how many maps a
+    percentile flags, which by construction is about a quarter) are secondary.
+    Each run is scored by its band-corrected miss residual, the same unit as the
+    weak spots, and the gap is flagged minus unflagged with a per-map 95 %
+    interval (``recommend.weekly_gap``). Relax runs and maps outside the library
+    scan are left out, as in the profile.
+    """
+    from . import recommend
+
+    out = {"player": player, "tags": {}}
+    if player is None or not has_table(conn):
+        return out
+    flags: dict = {}
+    for tag_id, md5, flag in conn.execute(
+            "SELECT tag_id, beatmap_md5, flag FROM map_tags WHERE flag IS NOT NULL"):
+        flags.setdefault(tag_id, {})[md5] = flag
+    values = {r["beatmap_md5"]: {"sr": _num(r["sr"])}
+              for r in conn.execute("SELECT beatmap_md5, sr FROM library_beatmaps "
+                                    "WHERE mode = 0")}
+    plays, _stats = recommend._play_evidence(conn, player, values)
+    scored = recommend._scored_weeks(plays)
+    out["n_runs"] = len(scored)
+    for tag in REGISTRY.values():
+        if tag.type != "bool" or (tag_ids and tag.id not in tag_ids):
+            continue
+        by_md5 = flags.get(tag.id) or {}
+
+        def side(p, by_md5=by_md5):
+            f = by_md5.get(p["beatmap_md5"])
+            return None if f is None else (0 if f else 1)
+
+        g = recommend.weekly_gap(scored, side) if by_md5 else None
+        if g is None:
+            continue
+        raw = ([], [])
+        for _m, p, _r in scored:
+            k = side(p)
+            if k is not None:
+                raw[k].append(p["miss_rate"])
+        g["miss_flagged_pct"] = (round(100.0 * sum(raw[0]) / len(raw[0]), 2)
+                                 if raw[0] else None)
+        g["miss_rest_pct"] = (round(100.0 * sum(raw[1]) / len(raw[1]), 2)
+                              if raw[1] else None)
+        g["verdict"] = {"down": "gap shrinking", "up": "gap growing"}.get(
+            g["direction"], "no clear change" if g["change_pp"] is not None
+            else "too few runs on both sides")
+        g["key"] = tag.id
+        out["tags"][tag.id] = g
     return out
 
 

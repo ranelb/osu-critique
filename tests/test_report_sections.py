@@ -81,7 +81,7 @@ def test_tables_carry_the_rows_the_web_needs():
     secs = {s["id"]: s for s in sections(metrics())}
     patterns = [i for i in secs["patterns"]["items"] if i["kind"] == "table"][0]
     assert patterns["columns"][0] == "pattern"
-    assert patterns["rows"][0][0] == "jump"
+    assert patterns["rows"][0][0] == "jump (4–7 r)"          # the label table, never the raw bucket id
     assert len(patterns["columns"]) == 5          # fits a card without scrolling
 
     tables = [i for i in secs["autopsy"]["items"] if i["kind"] == "table"]

@@ -49,21 +49,27 @@ pip install -e ".[web]"             # optional: the local web frontend
 
 Replays and maps are found automatically from **osu!lazer** (Windows, Linux
 Flatpak/AppImage, macOS), **osu!stable** (Windows), or the repo's `replays/` +
-`maps/` folders (`.osr` / `.osu` / `.osz`; archives are unpacked). Then:
+`maps/` folders (`.osr` / `.osu` / `.osz`; archives are unpacked). The loop:
 
 ```sh
-osu-critique batch --charts         # pair + analyze every replay
-osu-critique index                  # build the SQLite view over out/
-osu-critique report out/            # deterministic critique — no keys, no network
-osu-critique serve                  # local web frontend on :8765 ([web] extra)
-osu-critique annotate add --map <md5> --t 2:14.312 "the kiai is the wall"
+pip install -e ".[web,stars]"       # the frontend + star ratings / map features
+osu-critique setup                  # ~30-second wizard: paths, keys, opt into export
+osu-critique export --install       # once: fetch the pinned exporter (opt-in)
+osu-critique library scan           # features for every installed map (recommendations)
+osu-critique digest                 # export new plays, analyse them, write a digest
+osu-critique serve                  # dashboard on :8765: last session, play next, trend
 ```
 
-That is the core loop. Optional extras, all bring-your-own-key:
+Run `osu-critique digest` after you play (or press **digest now** on the
+dashboard); nothing schedules itself. Without export, `osu-critique batch --charts`
+analyses every replay already on disk, and `osu-critique report out/` prints the
+deterministic critique with no keys and no network.
 
-- `osu-critique setup` — ~30-second wizard for keys and non-standard paths.
+Optional extras, all bring-your-own-key:
+
 - `osu-critique coach out/` — AI critique via one LLM API call.
 - `osu-critique profile <username>` — osu! profile stats for context.
+- `osu-critique annotate add --map <md5> --t 2:14.312 "the kiai is the wall"` — notes.
 
 No git? Install the wheel from the latest release:
 
@@ -185,7 +191,7 @@ osu-critique stars out/               # -> out/stars_by_md5.json
 osu-critique pp out/                  # -> out/pp_by_replay.json
 
 # ranked / leaderboard-only / unranked split (osu! API v2)
-osu-critique status out/
+osu-critique status out/ [--refresh]   # cache by default; --refresh asks the API
 
 # AI critique — one LLM API call
 osu-critique coach out/<tag>_metrics.json \

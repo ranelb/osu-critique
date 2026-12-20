@@ -37,6 +37,9 @@ def _consume_life_bar_graph(buffer):
             for o, v in (p.split("|") for p in raw.split(",") if p)]
 
 
+if not hasattr(_slider_replay, "_consume_life_bar_graph"):  # pragma: no cover
+    raise ImportError("slider changed: replay._consume_life_bar_graph is gone; "
+                      "re-check the float life-bar patch in io/replay.py")
 _slider_replay._consume_life_bar_graph = _consume_life_bar_graph
 
 

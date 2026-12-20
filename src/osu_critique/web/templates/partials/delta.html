@@ -1,0 +1,5 @@
+{#- A change in accuracy in pp: sign, arrow and colour, never colour alone.
+    Reads ``delta`` if set, else ``m.delta_pp``. -#}
+{%- set dv = delta if delta is defined else m.delta_pp -%}
+<span class="delta {{ 'pos' if dv > 0.005 else ('neg' if dv < -0.005 else 'muted') }}"
+      title="latest minus first completed attempt">{{ '▲' if dv > 0.005 else ('▼' if dv < -0.005 else '=') }} {{ '%+.2f' | format(dv) }} pp</span>

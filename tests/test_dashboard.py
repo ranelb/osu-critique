@@ -165,7 +165,7 @@ def test_recommendations_appear_and_explain_themselves(client):
 
 def test_library_state_is_reported(client):
     html = client.get("/").text
-    assert "library: 4 maps" in html
+    assert "library: 4 difficulties on disk" in html
 
 
 def test_the_page_says_when_the_library_was_never_scanned(tmp_path, settings_file):
@@ -240,7 +240,8 @@ def test_a_toggle_and_a_move_in_one_submit(client, settings_file):
             data[f"w:{w['id']}"] = "on"
     client.post("/settings", data=data, follow_redirects=False)
     saved = json.loads(settings_file.read_text())
-    assert [w["id"] for w in saved["widgets"]][0] == "weakspots"
+    order = [w["id"] for w in saved["widgets"]]
+    assert order.index("weakspots") == order.index("recommend") - 1
     assert not next(w for w in saved["widgets"] if w["id"] == "trend")["on"]
     assert saved["buckets"] == ["new"]
 
@@ -259,7 +260,10 @@ def test_unknown_ids_are_ignored_and_missing_ones_defaulted(client, settings_fil
                     {"id": "wat", "on": False, "window": 3}],
     }))
     saved = dashboard.load()
-    assert [w["id"] for w in saved["widgets"]][0] == "weakspots"
+    order = [w["id"] for w in saved["widgets"]]
+    # the stored widget keeps its place; the missing ones go in at their
+    # catalogue position (session first, trend after weakspots), not at the end
+    assert order == ["session", "goal", "queue", "recommend", "weakspots", "trend"]
     assert "wat" not in [w["id"] for w in saved["widgets"]]
     assert len(saved["widgets"]) == len(ALL_WIDGETS)
 
@@ -471,7 +475,7 @@ def test_the_open_route_launches_the_beattap_in_the_game(client, monkeypatch):
                     follow_redirects=False)
     assert r.status_code in (302, 303)
     assert seen == ["osu://b/424242"]
-    assert r.headers["location"] == "/#w-recommend?open=ok"
+    assert r.headers["location"] == "/?open=ok#w-recommend"
 
 
 def test_a_flatpak_entry_is_launched_by_app_id_not_by_gio(monkeypatch):
@@ -570,7 +574,7 @@ def test_the_map_page_offers_the_game_link_both_ways(client):
     assert "play in osu!" in page
     # the raw protocol link stays for a page served from another machine
     assert 'href="osu://b/555001"' in page
-    assert "direct link" in page
+    assert "osu:// link" in page
 
 
 # ------------------------------------------------------------- the cut-down --
@@ -626,3 +630,28 @@ def test_recommend_picks_carry_structured_evidence():
 def test_play_next_cards_show_the_distance_from_comfort(client):
     html = client.get("/").text
     assert "★ vs comfort" in html
+
+
+def test_a_thin_week_is_marked_and_never_sets_the_median(tmp_path):
+    """OVERHAUL R3: a week under the floor is faded, and it neither moves the
+    median nor counts as the best week."""
+    out = tmp_path / "out"
+    out.mkdir()
+    for i in range(dashboard.MIN_WEEK_PLAYS):          # a solid week at 90%
+        doc = metrics_doc(f"s{i}", MAP_PLAYED, 0.90, ago(15 + i * 0.1))
+        path = out / f"{doc['tag']}_metrics.json"
+        path.write_text(json.dumps(doc))
+        index.upsert_run(doc, path, outdir=out)
+    doc = metrics_doc("lucky", MAP_PLAYED, 0.99, ago(1))  # one lucky play
+    path = out / "lucky_metrics.json"
+    path.write_text(json.dumps(doc))
+    index.upsert_run(doc, path, outdir=out)
+    conn = index.open_readonly(out)
+    t = dashboard.trend(conn, "ran27", weeks=8)
+    thin = [p for p in t["points"] if p["thin"]]
+    solid = [p for p in t["points"] if not p["thin"]]
+    assert thin and all(p["n"] < dashboard.MIN_WEEK_PLAYS for p in thin)
+    assert len(solid) == 1 and solid[0]["n"] == dashboard.MIN_WEEK_PLAYS
+    assert t["median"] == pytest.approx(90.0)
+    assert t["best"]["accuracy"] == pytest.approx(90.0)
+    assert not any(p["under"] for p in thin)

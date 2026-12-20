@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 CONFIG_DIR = Path(os.environ.get("OSU_CONFIG_DIR",
@@ -29,7 +30,10 @@ def load_config() -> dict:
     if CONFIG_PATH.exists():
         try:
             return json.loads(CONFIG_PATH.read_text())
-        except Exception:
+        except (OSError, ValueError) as exc:
+            # say so: a silently empty config ignores every setting the user made
+            print(f"! {CONFIG_PATH}: unreadable ({exc}); using defaults",
+                  file=sys.stderr)
             return {}
     return {}
 

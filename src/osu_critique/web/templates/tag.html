@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ tag.id }} · tags · osu-critique{% endblock %}
+{% from "partials/gloss.html" import gloss with context %}
 {% block body %}
 <section class="page-head">
   <div>
@@ -11,7 +12,7 @@
 
 <section class="panel">
   <dl class="kv">
-    <dt>scored</dt><dd>{{ tag.n_scored }} of {{ library_maps }} standard maps</dd>
+    <dt>scored</dt><dd>{{ tag.n_scored }} of {{ library_maps }} osu!standard difficulties</dd>
     {% if tag.type == 'bool' %}
     <dt>flag at</dt><dd>percentile ≥ {{ '%.0f' % (tag.threshold * 100) }}% ({{ tag.n_flagged }} flagged)</dd>
     <dt>higher means</dt><dd>{{ tag.higher_is }}</dd>
@@ -23,8 +24,25 @@
     {% if tag.id == 'aimslop' %}This tag needs a trained model (<code>docs/aimslop.md</code>).
     {% else %}Run <code>osu-critique tags refresh</code> after a library scan.{% endif %}</p>
   {% endif %}
-  {% if small_library %}<p class="fineprint">Only {{ library_maps }} standard maps: percentiles rank a handful of maps.</p>{% endif %}
+  {% if small_library %}<p class="fineprint">Only {{ library_maps }} osu!standard difficulties: percentiles rank a handful of maps.</p>{% endif %}
 </section>
+
+{% if mine %}
+<section class="panel" id="tag-mine">
+  <h2>Your misses on these maps</h2>
+  <p>On maps flagged <b>{{ tag.title }}</b> you miss <b>{{ mine.miss_flagged_pct | num(2) }}%</b>
+    of notes, against <b>{{ mine.miss_rest_pct | num(2) }}%</b> on the rest
+    <span class="muted">(runs {{ mine.total.n_bad }} / {{ mine.total.n_good }},
+    maps {{ mine.total.maps_bad }} / {{ mine.total.maps_good }}{% if player %}, {{ player }}{% endif %})</span>.
+    Corrected for star rating the {{ gloss('weakness-trend', 'gap') }} is
+    {% if mine.total.gap_pp is not none %}<b>{{ '%+.2f' | format(mine.total.gap_pp) }} ± {{ mine.total.ci_pp | num(2) }} pp</b>{% else %}not measurable{% endif %}.</p>
+  {% if plot %}<div class="wtrend">{% set p = plot %}{% include "partials/trend_svg.html" %}</div>{% endif %}
+  <p class="fineprint">Trend: {{ mine.verdict }}{% if mine.change_pp is not none %}
+    · last {{ mine.recent_weeks }} weeks {{ '%+.2f' | format(mine.recent.gap_pp) }} ± {{ mine.recent.ci_pp | num(2) }} pp
+    against {{ '%+.2f' | format(mine.earlier.gap_pp) }} ± {{ mine.earlier.ci_pp | num(2) }} pp before{% endif %}
+    · one point per week, whiskers are 95 % intervals, shaded = the weeks the verdict reads.</p>
+</section>
+{% endif %}
 
 <section class="panel">
   <h2>distribution</h2>
@@ -38,9 +56,15 @@
   </table>
 </section>
 
-{% if top %}
 <section class="panel">
   <h2>{{ 'strongest maps' if tag.type == 'bool' else 'maps' }} <span class="count">{{ top | length }}</span></h2>
+  <form method="get" class="sr-window" action="/tags/{{ tag.id }}">
+    <label>from <input name="sr_min" type="number" step="0.1" min="0" value="{{ sr_min }}" size="4">★</label>
+    <label>to <input name="sr_max" type="number" step="0.1" min="0" value="{{ sr_max }}" size="4">★</label>
+    <button type="submit">apply</button>
+    <span class="fineprint">defaults to your comfort − 1.5★ up to your ceiling + 1★, so
+      test maps and joke difficulties do not top the list</span>
+  </form>
   <table class="data">
     <thead><tr><th>map</th><th class="num">{{ 'percentile' if tag.type == 'bool' else 'label' }}</th><th>why</th></tr></thead>
     <tbody>
@@ -54,6 +78,6 @@
     {% endfor %}
     </tbody>
   </table>
+  {% if not top %}<p class="muted">No map in {{ sr_min }}–{{ sr_max }}★ carries this tag.</p>{% endif %}
 </section>
-{% endif %}
 {% endblock %}

@@ -106,8 +106,9 @@
     {% elif not llm_allowed %}
     <p class="notice">LLM routes are local-only here (<code>web.llm_remote = false</code>).</p>
     {% elif not llm_available %}
-    <p class="notice">No LLM key configured — run <code>osu-critique setup</code> or set
-      <code>OSU_LLM_KEY</code>. The summary below works without one.</p>
+    <p class="notice">No LLM key configured, so no new answers can be generated
+      (run <code>osu-critique setup</code> or set <code>OSU_LLM_KEY</code>). The summary below, and
+      any saved answers, work without one.</p>
     {% else %}
     <form method="get" action="/ask" class="question-form">
       {% if form.runs %}<input type="hidden" name="runs" value="{{ form.runs }}">{% endif %}
@@ -168,11 +169,11 @@
       {% for c in saved %}
         <tr>
           <td><a href="/ask/{{ c.hash }}">{{ c.created | when }}</a></td>
-          <td class="muted">{{ (c.question or '—')[:60] }}</td>
+          <td class="muted wrap">{{ (c.question or '—')[:60] }}</td>
           <td class="num">{{ c.n_runs }}</td>
           <td class="num">{{ c.n_maps }}</td>
-          <td class="muted">{{ c.span }}</td>
-          <td class="muted">{{ c.model or '—' }}</td>
+          <td class="muted wrap">{{ c.span }}</td>
+          <td class="muted wrap">{{ c.model or '—' }}</td>
           <td class="num muted">{{ (c.bytes / 1024) | num(0) }} KB</td>
           <td><form method="post" action="/ask/{{ c.hash }}/delete" class="inline">
             <button class="link danger" type="submit">delete</button></form></td>

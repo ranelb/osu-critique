@@ -10,10 +10,12 @@
    `network.protocol-handler.external.osu = true` to delegate it. #}
 
 {% macro open_in_osu(md5, next_url='/', label='open in osu!') -%}
-<form method="post" action="/open" class="inline osu-form">
+<form method="post" action="/open" class="inline osu-form"
+      hx-post="/open" hx-target="find .open-msg" hx-swap="innerHTML">
   <input type="hidden" name="md5" value="{{ md5 }}">
   <input type="hidden" name="next" value="{{ next_url }}">
   <button class="osu-open" title="opens this map in osu!lazer on this machine">▶ {{ label }}</button>
+  <span class="open-msg" role="status" aria-live="polite"></span>
 </form>
 {%- endmacro %}
 

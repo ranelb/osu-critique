@@ -1,0 +1,69 @@
+{% from "partials/osu.html" import open_in_osu with context %}
+{% from "partials/gloss.html" import learn with context %}
+{% set q = data.queue or {'items': [], 'next': none, 'n_played': 0} %}
+{% macro qform(action, md5, label, title='') -%}
+<form method="post" action="/queue/{{ action }}" class="inline">
+  <input type="hidden" name="md5" value="{{ md5 }}">
+  <input type="hidden" name="next" value="/#w-queue">
+  <button class="link" {% if title %}title="{{ title }}"{% endif %}>{{ label }}</button>
+</form>
+{%- endmacro %}
+<section class="panel" id="w-queue">
+  <h2>Your queue{% if q['items'] %} <span class="count">{{ q['items'] | length }}</span>{% endif %} {{ learn('queue') }}</h2>
+  {% if not q['items'] %}
+    <p class="muted">Nothing queued. Use <b>+ queue</b> on a pick under “Play next”
+      or on a map page; the queue keeps it past the next rebuild.</p>
+  {% else %}
+    {% set n = q.next %}
+    {% if n %}
+    <div class="queue-next">
+      <span class="k">up next</span>
+      <a class="rec-title" href="/map/{{ n.md5 }}">{{ n.name }}</a>
+      {% if n.sr %}<span class="pill star">{{ n.sr | star }}</span>{% endif %}
+      {% if n.why %}<span class="muted">· {{ n.why }}</span>{% endif %}
+      {% if n.playable %}{{ open_in_osu(n.md5, '/#w-queue', 'play it') }}
+      {% else %}<span class="osu-open off" title="no online id in this .osu">no online id</span>{% endif %}
+    </div>
+    {% else %}
+    <p class="fineprint">Everything here has been played since you queued it. Retry,
+      mark done, or queue something new.</p>
+    {% endif %}
+    <ol class="queue-list">
+    {% for it in q['items'] %}
+      <li class="{{ 'played' if it.played else '' }}">
+        <a href="/map/{{ it.md5 }}">{{ it.name }}</a>
+        {% if it.sr %}<span class="muted">{{ it.sr | star }}</span>{% endif %}
+        {% if it.played %}
+          <span class="qres">
+          {% if it.best is not none %}best since queued <b>{{ it.best | pct }}</b>
+            {%- if it.delta_pp is not none %} ({{ '%+.2f' | format(it.delta_pp) }} pp vs before){% endif %}
+          {% else %}{{ it.n_since }} attempt{{ '' if it.n_since == 1 else 's' }}{% if it.n_failed %}, {{ it.n_failed }} failed{% endif %}, no completed NM run{% endif %}
+          {% if it.last_run %}· <a href="/run/{{ it.last_run }}">last run</a>{% endif %}
+          </span>
+          {% if it.playable %}
+          <form method="post" action="/open" class="inline">
+            <input type="hidden" name="md5" value="{{ it.md5 }}">
+            <input type="hidden" name="requeue" value="1">
+            <input type="hidden" name="next" value="/#w-queue">
+            <button class="link" title="open it again; the result restarts from now">retry</button>
+          </form>
+          {% else %}{{ qform('requeue', it.md5, 'retry', 'reset the result; play it again') }}{% endif %}
+          {{ qform('remove', it.md5, 'done', 'take it off the queue') }}
+        {% else %}
+          <span class="qact">
+          {% if not loop.first %}{{ qform('up', it.md5, '↑', 'move up one') }}{% endif %}
+          {% if loop.index > 2 %}{{ qform('top', it.md5, 'top', 'move to the top') }}{% endif %}
+          {{ qform('remove', it.md5, '×', 'take it off the queue') }}
+          </span>
+        {% endif %}
+      </li>
+    {% endfor %}
+    </ol>
+    {% if q.n_played %}
+    <form method="post" action="/queue/clear" class="inline fineprint">
+      <input type="hidden" name="next" value="/#w-queue">
+      <button class="link">clear the {{ q.n_played }} played</button>
+    </form>
+    {% endif %}
+  {% endif %}
+</section>

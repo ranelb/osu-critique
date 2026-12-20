@@ -47,14 +47,20 @@
       <h2>{{ d.n_runs }} play{{ '' if d.n_runs == 1 else 's' }}
         over {{ d.n_maps }} map{{ '' if d.n_maps == 1 else 's' }}</h2>
       <p>since {{ d.window_label }}
-        {% if d.ingest and d.ingest.analysed %}· {{ d.ingest.analysed }} replays ingested
-        ({{ d.ingest.known }} already known{% if d.ingest.failed %}, {{ d.ingest.failed }} failed{% endif %})
+        {% if d.ingest and (d.ingest.analysed or d.ingest.failed) %}· {{ d.ingest.analysed or 0 }} replays ingested
+        ({{ d.ingest.known or 0 }} already known{% if d.ingest.failed %}, {{ d.ingest.failed }} failed{% endif %})
         in {{ d.ingest.seconds }}s{% endif %}</p>
     {% else %}
       <h2>Digest</h2>
       <p>older digest — text only</p>
     {% endif %}
   </header>
+
+  {% if item.health %}
+  <p class="health"><b>⚠ {{ item.health }}.</b>
+    {% if d.ingest.first_error %}<span class="fineprint">First error: <code>{{ d.ingest.first_error }}</code></span>{% endif %}
+    <span class="fineprint">The failed paths are in <code>digests/.failed</code>.</span></p>
+  {% endif %}
 
   {% if not d %}
   <details class="panel legacy">
@@ -64,7 +70,7 @@
 
   {% elif not d.n_runs %}
   <section class="panel">
-    <p class="muted">Nothing new in this window.</p>
+    <p class="muted">{% if item.health %}No play in this window could be read.{% else %}Nothing new in this window.{% endif %}</p>
     {% if d.export and d.export.error %}
     <p class="fineprint">No replays to read: {{ d.export.error.split('\n')[0] }}</p>
     {% elif d.export_enabled %}
@@ -79,63 +85,77 @@
 
   {% else %}
   <section class="statrow">
-    {% if d.history.timing_pct is not none %}
-    <div class="statcard">
-      <span class="k">timing spread</span>
-      <span class="v">{{ d.history.timing_pct | num(0) }}<span class="unit">%</span></span>
-      <span class="k2">better than that share of {{ d.history.n }} earlier runs
-        · median {{ d.history.timing_median | num(1) }}</span>
-      <div class="meter"><i style="width: {{ d.history.timing_pct | num(0) }}%"></i></div>
+    {% for key, label, unit in [('timing', 'timing spread', 'pts'), ('miss', 'miss rate', 'per 100')] %}
+    {% set pct = d.history.get(key ~ '_pct') %}
+    {% set n = d.history.get(key ~ '_n') %}
+    {% if pct is not none %}
+    <div class="statcard" title="each run ranked against your earlier runs in the same mod family and star band">
+      <span class="k">{{ label }} · against your band</span>
+      <span class="v">beat {{ pct | num(0) }}<span class="unit">% of earlier runs</span></span>
+      {% if n is not none %}
+      {% set res = d.history.get(key ~ '_residual') %}
+      <span class="k2">typical run beat that share of its band · n = {{ n }}
+        · {{ (res | abs) | num(1) }} {{ unit }} {{ 'better' if res <= 0 else 'worse' }} than the band median</span>
+      {% else %}
+      <span class="k2">older digest: ranked against all {{ d.history.n }} earlier runs, any star rating</span>
+      {% endif %}
+      <div class="meter"><i style="width: {{ pct | num(0) }}%"></i></div>
+    </div>
+    {% elif n is not none %}
+    <div class="statcard muted" title="a session needs {{ d.history.min_session }} runs with band history before it gets a figure">
+      <span class="k">{{ label }} · within band</span>
+      <span class="v">too few</span>
+      <span class="k2">{{ n }} of {{ d.history.min_session }} comparable runs</span>
     </div>
     {% endif %}
-    {% if d.history.miss_pct is not none %}
-    <div class="statcard">
-      <span class="k">miss rate</span>
-      <span class="v">{{ d.history.miss_pct | num(0) }}<span class="unit">%</span></span>
-      <span class="k2">better than that share · median
-        {{ d.history.miss_median | num(1) }} per 100</span>
-      <div class="meter"><i style="width: {{ d.history.miss_pct | num(0) }}%"></i></div>
-    </div>
-    {% endif %}
+    {% endfor %}
     {% if d.best %}
     <div class="statcard">
-      <span class="k">best</span>
-      <span class="v">{{ d.best.accuracy | pct }}</span>
-      <span class="k2"><a href="/map/{{ d.best.beatmap_md5 }}">{{ d.best.map }}</a></span>
+      <span class="k">best{{ ' · vs your band' if d.best.vs_band_pp is number }}</span>
+      <span class="v">{% if d.best.vs_band_pp is number %}{{ '%+.2f' | format(d.best.vs_band_pp) }}<span class="unit">pp</span>{% else %}{{ d.best.accuracy | pct }}{% endif %}</span>
+      <span class="k2">{{ d.best.accuracy | pct }} on <a href="/map/{{ d.best.beatmap_md5 }}">{{ d.best.map }}</a></span>
     </div>
     {% endif %}
     {% if d.worst %}
     <div class="statcard">
-      <span class="k">worst</span>
-      <span class="v">{{ d.worst.accuracy | pct }}</span>
-      <span class="k2"><a href="/map/{{ d.worst.beatmap_md5 }}">{{ d.worst.map }}</a></span>
+      <span class="k">worst{{ ' · vs your band' if d.worst.vs_band_pp is number }}</span>
+      <span class="v">{% if d.worst.vs_band_pp is number %}{{ '%+.2f' | format(d.worst.vs_band_pp) }}<span class="unit">pp</span>{% else %}{{ d.worst.accuracy | pct }}{% endif %}</span>
+      <span class="k2">{{ d.worst.accuracy | pct }} on <a href="/map/{{ d.worst.beatmap_md5 }}">{{ d.worst.map }}</a></span>
     </div>
     {% endif %}
   </section>
 
   <section class="panel">
     <h2>Plays <span class="count">{{ d.n_runs }}</span></h2>
-    <div class="tscroll"><table class="data tight">
-      <thead><tr><th>when</th><th>map</th><th>mods</th><th class="num">acc</th>
-        <th class="num">UR</th><th class="num">miss</th><th>trust</th><th></th></tr></thead>
-      <tbody>
-      {% for r in d.runs[:20] %}
+    {% macro play_rows(rows) %}
+      {% for r in rows %}
         <tr>
-          <td class="muted">{{ r.when }}</td>
-          <td><a href="/map/{{ r.beatmap_md5 }}">{{ r.map }}</a></td>
-          <td><span class="mods">{{ r.mods }}</span></td>
+          <td class="muted nowrap">{{ r.when }}</td>
+          <td class="wrap"><a href="/map/{{ r.beatmap_md5 }}">{{ r.map }}</a>
+            {% if r.mods and r.mods != 'NM' %}<span class="mods">{{ r.mods }}</span>{% endif %}</td>
           <td class="num">{{ r.accuracy | pct }}</td>
           <td class="num">{{ r.ur | num(0) }}</td>
           <td class="num {{ 'neg' if r.miss }}">{{ r.miss }}</td>
           <td>{% if r.trust %}<span class="ok">ok</span>{% else %}<span class="bad">differs</span>{% endif %}</td>
-          <td class="num"><a class="open" href="/run/{{ r.run_id }}">open →</a></td>
+          <td class="num"><a class="open" href="/run/{{ r.run_id }}" aria-label="open run on {{ r.map }}">open →</a></td>
         </tr>
       {% endfor %}
-      {% if d.runs | length > 20 %}
-        <tr><td colspan="8" class="muted">… and {{ d.runs | length - 20 }} more</td></tr>
-      {% endif %}
-      </tbody>
+    {% endmacro %}
+    {% set head %}<thead><tr><th>when</th><th>map · mods</th><th class="num">acc</th>
+        <th class="num">UR</th><th class="num">miss</th><th title="ok: the frame model reproduces the game's recorded counts; differs: it does not, so treat per-object numbers with care">trust</th><th></th></tr></thead>{% endset %}
+    <div class="tscroll"><table class="data tight plays">
+      {{ head }}
+      <tbody>{{ play_rows(d.runs[:20]) }}</tbody>
     </table></div>
+    {% if d.runs | length > 20 %}
+    <details class="more-plays">
+      <summary>… and {{ d.runs | length - 20 }} more plays in this digest</summary>
+      <div class="tscroll"><table class="data tight plays">
+        {{ head }}
+        <tbody>{{ play_rows(d.runs[20:]) }}</tbody>
+      </table></div>
+    </details>
+    {% endif %}
   </section>
 
   <section class="panel">
@@ -158,10 +178,11 @@
           <div class="title">{% if b.title %}{{ b.artist }} - {{ b.title }}{% else %}{{ b.map }}{% endif %}</div>
           <div class="sub">{% if b.creator %}mapped by {{ b.creator }}{% endif %}</div>
           <div class="pill-list">
-            {% for name in b.stable[:2] %}<span class="pill warn-pill" title="consistent weakness across attempts">{{ name }}</span>{% endfor %}
-            {% for name in b.volatile[:2] %}<span class="pill" title="swings between attempts">{{ name }}</span>{% endfor %}
+            {% for name in b.stable[:2] %}<span class="pill warn-pill" title="consistent weakness across attempts">{{ name | label }}</span>{% endfor %}
+            {% for name in b.volatile[:2] %}<span class="pill" title="swings between attempts">{{ name | label }}</span>{% endfor %}
             {% if not b.stable and not b.volatile %}<span class="pill">no structural signal</span>{% endif %}
           </div>
+          {% if b.verdict %}<div class="sub verdict">{{ b.verdict }}</div>{% endif %}
           <div class="sub">{{ b.n_attempts }} play{{ '' if b.n_attempts == 1 else 's' }} on record{% if b.new %} · {{ b.new }} in this window{% endif %}</div>
         </div>
       </a>

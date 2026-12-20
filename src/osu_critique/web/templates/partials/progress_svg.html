@@ -1,0 +1,15 @@
+{#- Accuracy per attempt on one map (data.progress_plot as ``pg``). -#}
+<svg class="progress-plot" viewBox="0 0 {{ pg.w }} {{ pg.h }}" role="img"
+     aria-label="accuracy per attempt, {{ pg.n }} attempts, from {{ pg.first | num(2) }}% to {{ pg.latest | num(2) }}%">
+  {% for t in pg.ticks %}
+  <line class="grid" x1="{{ pg.pad_l }}" x2="{{ pg.w - pg.pad_r }}" y1="{{ t.y }}" y2="{{ t.y }}"/>
+  <text class="tick" x="{{ pg.pad_l - 6 }}" y="{{ t.y }}" text-anchor="end" dominant-baseline="middle">{{ t.label }}</text>
+  {% endfor %}
+  <text class="tick" x="{{ pg.pad_l }}" y="{{ pg.h - 6 }}">first</text>
+  <text class="tick" x="{{ pg.w - pg.pad_r }}" y="{{ pg.h - 6 }}" text-anchor="end">latest</text>
+  <polyline class="line" points="{{ pg.path }}"/>
+  {% for p in pg.points %}
+  <a href="/run/{{ p.run_id }}"><circle class="dot{{ ' best' if p.best }}" cx="{{ p.x }}" cy="{{ p.y }}" r="{{ 5 if p.best else 3.5 }}">
+    <title>{{ p.when }} · {{ p.mods or 'NM' }} · {{ p.acc | num(2) }}%{{ ' · best' if p.best }}</title></circle></a>
+  {% endfor %}
+</svg>

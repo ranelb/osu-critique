@@ -2,7 +2,7 @@
 {% block title %}{{ total }} maps · osu-critique{% endblock %}
 {% block body %}
 <section class="page-head">
-  <h1>maps <span class="count">{{ total }}</span></h1>
+  <h1>maps <span class="count" title="maps you have at least one analysed play on; the library holds more">{{ total }} played</span></h1>
   <form class="filters" method="get" action="/maps">
     <input type="search" name="q" value="{{ q }}" placeholder="artist, title, difficulty" aria-label="search">
     <select name="sort" aria-label="sort">
@@ -46,7 +46,10 @@
       <div class="sub">{% if m.version %}<span class="row-version">{{ m.version }} · </span>{% endif %}{% if m.creator %}mapped by {{ m.creator }}{% else %}<span class="muted">metadata missing</span>{% endif %}</div>
       <div class="stats">
         <span class="stat"><b>{{ m.attempts }}</b> attempt{{ '' if m.attempts == 1 else 's' }}</span>
-        <span class="stat">best <b>{{ m.acc_pct | num(2) }}%</b></span>
+        {% if m.acc_pct is not none %}<span class="stat">best <b>{{ m.acc_pct | num(2) }}%</b></span>{% endif %}
+        {% if m.relax_pct is not none %}<span class="stat muted" title="Relax/Autopilot: the game taps, so it never counts as your best">RX <b>{{ m.relax_pct | num(2) }}%</b></span>{% endif %}
+        {% if m.last_acc_pct is not none and m.attempts > 1 %}<span class="stat">last <b>{{ m.last_acc_pct | num(2) }}%</b>{% if m.delta_pp is not none %}
+          {% include "partials/delta.html" %}{% endif %}</span>{% endif %}
         <span class="stat muted">{{ m.last }}</span>
       </div>
     </div>
@@ -58,29 +61,34 @@
            value="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
     {% if blocked %}
     <button class="x" name="scope" value="map" title="suggest this map again"
-            aria-label="unblock">↺</button>
+            aria-label="suggest {{ m.title_display }} again">↺</button>
     {% else %}
     <button class="x" name="scope" value="map"
-            title="never suggest this map" aria-label="blacklist">×</button>
+            title="never suggest this map" aria-label="never suggest {{ m.title_display }}">×</button>
     {% endif %}
   </form>
   </div>
 {% else %}
+  {% if q or status or trust %}
+  <p class="empty">No map you have played matches
+    {% if q %}“{{ q }}”{% else %}these filters{% endif %}. <a href="/maps">Clear the filters</a>.</p>
+  {% else %}
   <p class="empty">
-    No maps indexed. Run <code>osu-critique batch</code>, then
-    <code>osu-critique index</code>.
+    No played maps yet. Analyse some replays (the feed's “digest now”, or
+    <code>osu-critique batch</code> then <code>osu-critique index</code>).
   </p>
+  {% endif %}
 {% endfor %}
 </div>
 
 {% if offset or has_next %}
 <nav class="pager">
   {% if offset %}
-  <a href="/maps?q={{ q }}&amp;sort={{ sort }}&amp;status={{ status }}&amp;trust={{ trust }}&amp;offset={{ [offset - limit, 0] | max }}">← newer</a>
+  <a href="/maps?q={{ q }}&amp;sort={{ sort }}&amp;status={{ status }}&amp;trust={{ trust }}&amp;offset={{ [offset - limit, 0] | max }}">← {{ 'newer' if sort == 'recent' else 'previous' }}</a>
   {% endif %}
   <span class="muted">{{ offset + 1 }}–{{ offset + maps | length }} of {{ total }}</span>
   {% if has_next %}
-  <a href="/maps?q={{ q }}&amp;sort={{ sort }}&amp;status={{ status }}&amp;trust={{ trust }}&amp;offset={{ offset + limit }}">older →</a>
+  <a href="/maps?q={{ q }}&amp;sort={{ sort }}&amp;status={{ status }}&amp;trust={{ trust }}&amp;offset={{ offset + limit }}">{{ 'older' if sort == 'recent' else 'next' }} →</a>
   {% endif %}
 </nav>
 {% endif %}

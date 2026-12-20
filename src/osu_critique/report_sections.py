@@ -12,6 +12,8 @@ warnings that stop a broken judgement reading as fact).
 """
 from __future__ import annotations
 
+from . import labels
+
 
 # ------------------------------------------------------------------ verdicts --
 
@@ -138,7 +140,7 @@ def sections(metrics: dict, baseline: dict | None = None) -> list[dict]:
         if comp:
             items.append(table(
                 ["family", "share", "non-300", "mean err", "aim"],
-                [[f["family"], f"{f['share'] * 100:.1f}% (n={f['n']})",
+                [[labels.name(f["family"]), f"{f['share'] * 100:.1f}% (n={f['n']})",
                   f"{f['non300_rate'] * 100:.1f}%",
                   f"{f['mean_err_ms']:+.1f} ms" if f.get("mean_err_ms") is not None else "—",
                   f"{f['mean_aim_r']:.2f}r" if f.get("mean_aim_r") is not None else "—"]
@@ -165,7 +167,7 @@ def sections(metrics: dict, baseline: dict | None = None) -> list[dict]:
         if timing:
             items.append(table(
                 ["family", "bias", "p10", "p90", "n"],
-                [[tf["family"], f"{tf['bias_ms']:+.1f} ms", f"{tf['p10']:+.0f}",
+                [[labels.name(tf["family"]), f"{tf['bias_ms']:+.1f} ms", f"{tf['p10']:+.0f}",
                   f"{tf['p90']:+.0f}", tf["n"]] for tf in timing[:4]]))
         sl = prof.get("sliders") or {}
         if sl.get("n"):
@@ -348,7 +350,7 @@ def sections(metrics: dict, baseline: dict | None = None) -> list[dict]:
     if pat:
         items = [table(
             ["pattern", "n", "miss rate", "mean err", "std"],
-            [[p, d["n"], f"{d['miss_rate'] * 100:.1f}% ({d['miss']})",
+            [[labels.name(p), d["n"], f"{d['miss_rate'] * 100:.1f}% ({d['miss']})",
               f"{d['mean_err']:+.1f} ms" if d.get("mean_err") is not None else "—",
               f"{d['std_err']:.1f} ms" if d.get("std_err") is not None else "—"]
              for p, d in sorted(pat.items(), key=lambda kv_: -kv_[1]["n"])])]
@@ -356,12 +358,26 @@ def sections(metrics: dict, baseline: dict | None = None) -> list[dict]:
         best = primary_target(prof, metrics.get("n_objects", 0)) if prof else None
         if best:
             items.append(note(
-                f"Primary target: {best['family']} — {best['non300']} of {best['n']} "
+                f"Primary target: {labels.name(best['family'])} — {best['non300']} of {best['n']} "
                 f"objects off 300 ({best['non300_rate'] * 100:.1f}%, "
                 f"{best['share'] * 100:.0f}% of the map).", "target"))
         else:
-            items.append(note("No pattern stands out as a weakness — clean run.",
-                              "good"))
+            missed = sum(d.get("miss") or 0 for d in pat.values())
+            gated = [(p, d) for p, d in pat.items()
+                     if d.get("n", 0) >= 10 and d.get("miss")]
+            if not missed:
+                items.append(note("No pattern stands out as a weakness — clean run.",
+                                  "good"))
+            elif gated:
+                p, d = max(gated, key=lambda kv_: (kv_[1]["miss_rate"], kv_[0]))
+                items.append(note(
+                    f"No single pattern stands out: misses are spread out. Highest: "
+                    f"{labels.name(p)} {d['miss_rate'] * 100:.0f}% ({d['miss']} of {d['n']}).",
+                    "target"))
+            else:
+                items.append(note(
+                    "No pattern has enough objects (n ≥ 10) to call a weakness.",
+                    "target"))
         out.append(_section("patterns", "Patterns", *items))
 
     # -- sequence labels -----------------------------------------------------
@@ -408,7 +424,7 @@ def sections(metrics: dict, baseline: dict | None = None) -> list[dict]:
             "class_miss", "Pattern classes",
             table(["class", "n", "miss", "rate (95 %)", "vs rest", "same tempo/spacing",
                    "same strain"],
-                  [[c["class"], c["n"], c["miss"],
+                  [[labels.name(c["class"]), c["n"], c["miss"],
                     f"{c['rate'] * 100:.1f}% ({c['ci'][0] * 100:.0f}-{c['ci'][1] * 100:.0f})",
                     pp(c.get("vs_rest")), pp(c.get("adj_stratum")), pp(c.get("adj_strain"))]
                    for c in ordered[:14]],
