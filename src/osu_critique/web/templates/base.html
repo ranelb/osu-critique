@@ -1,5 +1,6 @@
 <!doctype html>
-<html lang="en">
+{% set p = request.url.path %}
+<html lang="en" style="--hue: {{ section_hue(p) }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -14,8 +15,7 @@
 <link rel="stylesheet" href="/static/style.css?v={{ asset_v }}">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%23ff66aa'/></svg>">
 </head>
-{% set p = request.url.path %}
-<body style="--hue: {{ section_hue(p) }}">
+<body>
 {# lazer's toolbar: one row, a dot per section in that section's hue, the
    tools at the right. Under 620px the links wrap onto their own row. #}
 <header class="topbar">

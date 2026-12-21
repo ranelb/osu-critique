@@ -572,7 +572,7 @@ def test_the_map_page_offers_the_game_link_both_ways(client):
         conn.close()
     page = client.get(f"/map/{MAP_PLAYED}").text
     assert 'action="/open"' in page
-    assert "play in osu!" in page
+    assert "open in osu!" in page
     # the raw protocol link stays for a page served from another machine
     assert 'href="osu://b/555001"' in page
     assert "osu:// link" in page
@@ -716,12 +716,12 @@ def test_section_hue_per_route():
 
 def test_home_sets_the_hue_and_the_nav_reaches_every_section(client):
     html = client.get("/").text
-    assert '<body style="--hue: 333">' in html
+    assert '<html lang="en" style="--hue: 333">' in html
     for href in ("/", "/maps", "/feed", "/collections", "/tags", "/ask",
                  "/learn", "/settings"):
         assert f'href="{href}"' in html
     assert 'class="ohead"' in html and "since last time" in html
-    assert '<body style="--hue: 200">' in client.get("/maps").text
+    assert '<html lang="en" style="--hue: 200">' in client.get("/maps").text
 
 
 def test_a_pick_in_the_query_string_is_the_selected_one(client):
@@ -918,7 +918,7 @@ def test_play_next_selection_script_is_wired(client):
     js = client.get("/static/app.js").text
     assert "function initSongSelect(root)" in js
     assert 'document.querySelectorAll("[data-ss]").forEach(initSongSelect)' in js
-    body = js[js.index("function initSongSelect(root)"):js.index("/* --------------------------------------------------------------- init -- */")]
+    body = js[js.index("function makeMotion()"):js.index("/* --------------------------------------------------------------- init -- */")]
     # selecting never navigates: it rewrites the address in place
     assert "history.replaceState" in body
     assert "location.assign" not in body and "location.href =" not in body

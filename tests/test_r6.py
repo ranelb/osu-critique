@@ -168,8 +168,8 @@ def test_map_page_has_the_progress_chart_and_no_cli_pointer(web):
     assert "osu-critique attempts" not in page
     assert "pts</td>" not in page and "pp</td>" in page
     assert 'aria-label="note text"' in page
-    crumbs = page.split('class="crumbs"')[1].split("</div>")[0]
-    assert "DEAFHEAVEN" in crumbs                      # the map, not the difficulty
+    title = page.split("<h1")[1].split("</h1>")[0]
+    assert "DEAFHEAVEN" in title                       # the map, not the difficulty
 
 
 def test_run_page_links_neighbours_and_ranks_the_run(web):

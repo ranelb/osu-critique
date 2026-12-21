@@ -1,15 +1,23 @@
-{#- Accuracy per attempt on one map (data.progress_plot as ``pg``). -#}
-<svg class="progress-plot" viewBox="0 0 {{ pg.w }} {{ pg.h }}" role="img"
-     aria-label="accuracy per attempt, {{ pg.n }} attempts, from {{ pg.first | num(2) }}% to {{ pg.latest | num(2) }}%">
-  {% for t in pg.ticks %}
-  <line class="grid" x1="{{ pg.pad_l }}" x2="{{ pg.w - pg.pad_r }}" y1="{{ t.y }}" y2="{{ t.y }}"/>
-  <text class="tick" x="{{ pg.pad_l - 6 }}" y="{{ t.y }}" text-anchor="end" dominant-baseline="middle">{{ t.label }}</text>
-  {% endfor %}
-  <text class="tick" x="{{ pg.pad_l }}" y="{{ pg.h - 6 }}">first</text>
-  <text class="tick" x="{{ pg.w - pg.pad_r }}" y="{{ pg.h - 6 }}" text-anchor="end">latest</text>
-  <polyline class="line" points="{{ pg.path }}"/>
-  {% for p in pg.points %}
-  <a href="/run/{{ p.run_id }}"><circle class="dot{{ ' best' if p.best }}" cx="{{ p.x }}" cy="{{ p.y }}" r="{{ 5 if p.best else 3.5 }}">
-    <title>{{ p.when }} · {{ p.mods or 'NM' }} · {{ p.acc | num(2) }}%{{ ' · best' if p.best }}</title></circle></a>
-  {% endfor %}
-</svg>
+{#- Accuracy per attempt on one map (data.progress_plot as ``pg``). No viewBox:
+    x is in percent and y in px, so only the spacing follows the width and the
+    dots stay round. Labels are HTML for the same reason. -#}
+{% set most = pg.points | map(attribute='miss') | max %}
+<div class="pgraph" style="--n:{{ pg.n }}">
+  <div class="pg-y" aria-hidden="true">{% for t in pg.ticks %}<span style="top:{{ t.y }}px">{{ t.label }}</span>{% endfor %}<span style="top:188px">miss</span></div>
+  <div class="pg-area">
+    <svg class="progress-plot" width="100%" height="220" role="group"
+         aria-label="accuracy per attempt, {{ pg.n }} attempts, from {{ pg.first | num(2) }}% to {{ pg.latest | num(2) }}%">
+      {% for t in pg.ticks %}<line class="grid" x1="0" x2="100%" y1="{{ t.y }}" y2="{{ t.y }}"/>{% endfor %}
+      <line class="grid" x1="0" x2="100%" y1="214" y2="214"/>
+      {% for p in pg.points %}{% if p.miss %}<line class="mbar" x1="{{ p.xp }}%" x2="{{ p.xp }}%" y1="214" y2="{{ (214 - 46 * p.miss / most) | round(1) }}"/>{% endif %}{% endfor %}
+      {% for p in pg.points[1:] %}{% set q = pg.points[loop.index0] %}<line class="line" x1="{{ q.xp }}%" y1="{{ q.y }}" x2="{{ p.xp }}%" y2="{{ p.y }}"/>{% endfor %}
+      {% for p in pg.points %}
+      <a href="{{ request.url.path }}?run={{ p.run_id }}" data-ss-pick="{{ p.run_id }}" aria-label="show the run of {{ p.when }}, {{ p.acc | num(2) }}%, {{ p.miss }} misses"><circle class="hit" cx="{{ p.xp }}%" cy="{{ p.y }}" r="11"/><circle class="dot{{ ' best' if p.best }}" cx="{{ p.xp }}%" cy="{{ p.y }}" r="{{ 5 if p.best else (3 if pg.n > 24 else 4) }}"/>
+        <title>{{ p.when }} · {{ p.mods or 'NM' }} · {{ p.acc | num(2) }}% · {{ p.miss }} miss{{ ' · best' if p.best }}</title></a>
+      {% endfor %}
+    </svg>
+    {% set m = pg.points | selectattr('run_id', 'equalto', picked.run_id if picked else '') | first %}
+    <i class="pg-mark" aria-hidden="true" style="left:{{ m.xp if m else 100 }}%; top:{{ m.y if m else pg.points[-1].y }}px; opacity:{{ 1 if m else 0 }}"></i>
+  </div>
+  <div class="pg-x" aria-hidden="true"><span>first</span><span>latest</span></div>
+</div>

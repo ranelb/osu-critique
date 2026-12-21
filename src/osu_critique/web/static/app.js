@@ -664,16 +664,10 @@
   const outQuad = (t) => 1 - (1 - t) * (1 - t);
   const OUT_QUINT = "cubic-bezier(.23, 1, .32, 1)";
 
-  function initSongSelect(root) {
-    const param = root.dataset.ss || "pick";
-    const items = Array.from(root.querySelectorAll("[data-ss-item]"));
-    if (!items.length) return;
-    const list = root.querySelector("[data-ss-list]");
-    const rows = list ? Array.from(list.children) : [];
-    const swaps = Array.from(root.querySelectorAll("[data-ss-for]")).filter((el) => !rows.includes(el));
-    const order = items.map((el) => el.dataset.ssItem);
-    const selected = items.find((el) => el.getAttribute("aria-current") === "true");
-    let current = (selected || items[0]).dataset.ssItem;
+  /* What moves in place, on every page that has something to switch: one running
+     animation per element, each new one starting from where the last one had got
+     to, so rapid clicks retarget instead of queueing. */
+  function makeMotion() {
     const still = window.matchMedia("(prefers-reduced-motion: reduce)");
     const running = new Map();  // element -> its one animation
 
@@ -722,14 +716,20 @@
     }
 
     /* the list: note where each row is drawn, change it, glide from there */
-    function moveRows(change) {
+    function moveRows(rows, change) {
       if (still.matches) {
+        // no movement: what is new still fades in
+        const were = rows.map((el) => !el.hidden);
         rows.forEach(stop);
         change();
+        rows.forEach((el, i) => {
+          if (!el.hidden && !were[i]) play(el, [{ opacity: 0 }, { opacity: 1 }], { duration: SS.button });
+        });
         return;
       }
       const was = rows.map((el) => {
-        if (!drawn(el)) return null;
+        // no height: a stylesheet keeps the row out (the overview's short list)
+        if (!drawn(el) || !el.offsetHeight) return null;
         const p = pose(el);
         return { left: el.offsetLeft, top: el.offsetTop, width: el.offsetWidth,
                  out: el.classList.contains("ss-out"), p };
@@ -753,7 +753,7 @@
           }
         });
       });
-      const now = rows.map((el) => (el.hidden ? null : { left: el.offsetLeft, top: el.offsetTop }));
+      const now = rows.map((el) => (el.hidden || !el.offsetHeight ? null : { left: el.offsetLeft, top: el.offsetTop }));
       let above = null;  // where the row above starts from
       rows.forEach((el, i) => {
         const a = was[i];
@@ -786,6 +786,20 @@
       play(el, [at(p.x, p.o), show ? at(0, 1) : at(x, 0)], { duration: ms, easing: OUT_QUINT });
     }
 
+    return { still, moveRows, swap, play, drawn };
+  }
+
+  function initSongSelect(root) {
+    const param = root.dataset.ss || "pick";
+    const items = Array.from(root.querySelectorAll("[data-ss-item]"));
+    if (!items.length) return;
+    const list = root.querySelector("[data-ss-list]");
+    let rows = list ? Array.from(list.children) : [];
+    const swaps = Array.from(root.querySelectorAll("[data-ss-for]")).filter((el) => !rows.includes(el));
+    let order = items.map((el) => el.dataset.ssItem);
+    const selected = items.find((el) => el.getAttribute("aria-current") === "true");
+    let current = (selected || items[0]).dataset.ssItem;
+    const { still, moveRows, swap } = makeMotion();
     /* A cover ready to show: decoded, and with the backdrop's CSS blur drawn into
        it once, small. Firefox recomputes a live 20px blur over the whole card on
        every frame of a fade. Resolves to null when the cover does not load. */
@@ -867,7 +881,7 @@
       const after = kinds(key);
       current = key;
       const group = items[at].dataset.ssIn;
-      moveRows((settled) => {
+      moveRows(rows, (settled) => {
         rows.forEach((el) => {
           if (el.dataset.ssFor) el.hidden = el.dataset.ssFor !== key;
           if (el.dataset.ssIn) el.hidden = el.dataset.ssIn !== group;
@@ -898,6 +912,7 @@
       root.querySelectorAll("a[data-ss-next]").forEach((el) => {
         el.href = hrefFor(order[(at + 1) % order.length], el.href);
       });
+      root.dispatchEvent(new CustomEvent("ss-select", { detail: { key } }));
       const gap = performance.now() - lastMove;
       lastMove += gap;
       clearTimeout(settleTimer);
@@ -920,6 +935,12 @@
       if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
       ev.preventDefault();
       select(target(ctl));
+    });
+    // the list was sorted: arrow keys and "next" follow what is on screen
+    root.addEventListener("ss-reorder", () => {
+      rows = Array.from(list.children);
+      items.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_PRECEDING ? 1 : -1));
+      order = items.map((el) => el.dataset.ssItem);
     });
     // the first cover is already up: only its live blur is replaced
     const first = paneFor(current);
@@ -946,6 +967,275 @@
     }
   }
 
+  /* ----------------------------------------------------------- map page -- */
+
+  /* AccuracyCircle.cs: the ring fills over 3000 ms OutPow10 (:49, :269), the
+     rank text fades in over 200 OutQuint (RankText.cs:117) */
+  const RESULT = { roll: 3000, letter: 200, letterY: -20 };
+  const outPow10 = (t) => 1 - Math.pow(1 - t, 10);
+
+  /* The results panel: ring, number and counts are shared by all runs and roll
+     from whatever they show now to the picked run. */
+  function initResult(root) {
+    const box = document.getElementById("result");
+    if (!box) return;
+    const { still } = makeMotion();
+    const arc = box.querySelector("[data-roll-arc]");
+    const mark = document.querySelector(".pg-mark");
+    const rolls = Array.from(root.querySelectorAll("[data-roll]"));
+    const dock = root.querySelector(".r-dock");
+    let picked = false;
+    let away = false;
+    const shown = {};
+    rolls.forEach((el) => { shown[el.dataset.roll] = Number(el.textContent) || 0; });
+    let frame = null;
+
+    function draw(run, done) {
+      rolls.forEach((el) => {
+        const k = el.dataset.roll;
+        if (done && (run[k] === null || run[k] === undefined)) el.textContent = "\u2013";
+        else el.textContent = shown[k].toFixed(Number(el.dataset.digits || 0));
+      });
+      arc.setAttribute("stroke-dasharray", `${shown.acc.toFixed(3)} 200`);
+    }
+
+    function letter(run) {
+      const olds = Array.from(box.querySelectorAll("[data-letter]"));
+      const top = olds[olds.length - 1];
+      if (top.textContent === run.letter && top.className === run.cls) return;
+      const next = top.cloneNode(false);
+      next.textContent = run.letter;
+      next.className = run.cls;
+      top.after(next);
+      const y = still.matches ? 0 : RESULT.letterY;
+      const opts = { duration: RESULT.letter, easing: OUT_QUINT, fill: "forwards" };
+      next.animate([{ opacity: 0, transform: `translateY(${y}px)` }, { opacity: 1, transform: "none" }], opts);
+      olds.forEach((el) => {
+        const o = getComputedStyle(el).opacity;
+        el.animate([{ opacity: o, transform: "none" }, { opacity: 0, transform: `translateY(${-y}px)` }], opts)
+          .onfinish = () => el.remove();
+      });
+    }
+
+    /* the picked run stays in sight: its line rises while the panel is away */
+    function dockUp() {
+      if (!dock) return;
+      const up = picked && away && !box.hidden;
+      dock.classList.toggle("up", up);
+      dock.inert = !up;
+    }
+    if (dock) {
+      new IntersectionObserver((seen) => {
+        away = !seen[seen.length - 1].isIntersecting;
+        dockUp();
+      }, { rootMargin: "-90px 0px 0px" }).observe(box);
+      dock.querySelector("[data-dock-top]").addEventListener("click", (ev) => {
+        ev.preventDefault();
+        window.scrollTo({ top: 0, behavior: still.matches ? "auto" : "smooth" });
+      });
+    }
+
+    root.addEventListener("ss-select", (ev) => {
+      const key = CSS.escape(ev.detail.key);
+      const run = JSON.parse(root.querySelector(`[data-ss-item="${key}"]`).dataset.run);
+      const from = { ...shown };
+      const start = performance.now();
+      cancelAnimationFrame(frame);
+      letter(run);
+      if (dock) {
+        picked = true;
+        dock.querySelector("[data-dock-no]").textContent = run.no;
+        const rank = dock.querySelector("[data-dock-rank]");
+        rank.textContent = run.letter;
+        rank.className = `rank ${run.cls}`;
+        dock.querySelector("[data-dock-open]").href = `/run/${encodeURIComponent(ev.detail.key)}`;
+        dockUp();
+      }
+      const tick = (now) => {
+        const t = still.matches ? 1 : Math.min(1, Math.max(0, now - start) / RESULT.roll);
+        const k = outPow10(t);
+        Object.keys(shown).forEach((n) => { shown[n] = from[n] + ((run[n] || 0) - from[n]) * k; });
+        draw(run, t === 1);
+        if (t < 1) frame = requestAnimationFrame(tick);
+      };
+      tick(start);
+      if (mark) {
+        const dot = root.querySelector(`.progress-plot [data-ss-pick="${key}"] .dot`);
+        mark.style.opacity = dot ? 1 : 0;
+        if (dot) {
+          mark.style.left = dot.getAttribute("cx");
+          mark.style.top = `${dot.getAttribute("cy")}px`;
+        }
+      }
+    });
+  }
+
+  /* Tabs that change the page in place: panels of both tabs glide to their new
+     spot, new ones come out from under the one above, the rest slide off. */
+  function initTabs() {
+    const strip = document.querySelector("[data-tabs]");
+    if (!strip) return;
+    const links = Array.from(strip.querySelectorAll("[data-tab]"));
+    const bar = strip.querySelector(".tab-bar");
+    const { still, moveRows } = makeMotion();
+    const map = document.querySelector("[data-at]");
+    let folding = null;
+    let current = (links.find((a) => a.hasAttribute("aria-current")) || links[0]).dataset.tab;
+
+    function underline() {
+      const a = links.find((el) => el.dataset.tab === current);
+      bar.style.left = `${a.offsetLeft}px`;
+      bar.style.width = `${a.offsetWidth}px`;
+    }
+    function show(tab) {
+      if (tab === current || !links.some((a) => a.dataset.tab === tab)) return;
+      current = tab;
+      links.forEach((a) => {
+        if (a.dataset.tab === tab) a.setAttribute("aria-current", "true");
+        else a.removeAttribute("aria-current");
+      });
+      underline();
+      const list = map.querySelector("#attempts .tscroll");
+      const height = list ? list.offsetHeight : 0;
+      if (folding) {
+        folding.cancel();
+        folding = null;
+        list.classList.remove("folding");
+      }
+      // read now: sorting replaces what is in a panel, never the panel
+      moveRows(Array.from(document.querySelectorAll("[data-tab-in]")), (settled) => {
+        document.querySelectorAll("[data-tab-in]").forEach((el) => {
+          el.hidden = !el.dataset.tabIn.split(" ").includes(tab);
+        });
+        map.dataset.at = tab;
+        if (settled) settled();
+      });
+      if (list) fold(list, height);
+      const url = new URL(window.location.href);
+      url.searchParams.set(strip.dataset.tabs, tab);
+      url.hash = "";
+      window.history.replaceState(window.history.state, "", url.href);
+    }
+    /* the attempts list opens to all rows and closes to the short list, from the
+       height it has now (Panel.cs:34, 400 ms OutQuint) */
+    function fold(list, from) {
+      const to = list.offsetHeight;
+      if (!from || !to || from === to || still.matches) return;
+      list.classList.add("folding");  // every row stays drawn until it is covered
+      const anim = list.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: SS.row, easing: OUT_QUINT });
+      folding = anim;
+      anim.onfinish = () => {
+        folding = null;
+        list.classList.remove("folding");
+      };
+    }
+    // an address like #annotations points into a panel: open the tab it is on
+    function reveal() {
+      const id = window.location.hash.slice(1);
+      const el = id && document.getElementById(id);
+      const panel = el && el.closest("[data-tab-in]");
+      if (!panel) return;
+      if (panel.hidden) show(panel.dataset.tabIn.split(" ")[0]);
+      panel.scrollIntoView();
+    }
+
+    document.addEventListener("click", (ev) => {
+      const a = ev.target.closest("[data-tab], [data-tab-go]");
+      if (!a || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+      ev.preventDefault();
+      show(a.dataset.tab || a.dataset.tabGo);
+      if (a.dataset.tabGo) {
+        const link = links.find((el) => el.dataset.tab === current);
+        link.focus({ preventScroll: true });
+        strip.scrollIntoView({ block: "nearest" });
+      }
+    });
+    strip.classList.add("slid");
+    underline();
+    requestAnimationFrame(() => strip.classList.add("ready"));
+    // fonts and counts change the widths
+    if ("ResizeObserver" in window) {
+      const watch = new ResizeObserver(underline);
+      links.forEach((a) => watch.observe(a));
+    }
+    window.addEventListener("resize", underline);
+    window.addEventListener("hashchange", reveal);
+    reveal();
+  }
+
+  /* Sorting and notes answer with the list as it should be. Rows that are
+     already on the page keep their element and glide to their new place. */
+  function initLiveLists(root) {
+    const { moveRows, play, still } = makeMotion();
+
+    function sorted(ev, table) {
+      const doc = new DOMParser().parseFromString(ev.detail.serverResponse, "text/html");
+      const body = table.tBodies[0];
+      const mine = new Map(Array.from(body.querySelectorAll("[data-ss-item]"))
+        .map((a) => [a.dataset.ssItem, a.closest("tr")]));
+      const want = Array.from(doc.querySelectorAll("[data-ss-item]")).map((a) => a.dataset.ssItem);
+      if (want.length !== mine.size || !want.every((k) => mine.has(k))) return;  // htmx swaps it all
+      ev.detail.shouldSwap = false;
+      const focus = document.activeElement && document.activeElement.dataset.sort;
+      table.tHead.replaceWith(document.importNode(doc.querySelector(".lb thead"), true));
+      window.htmx.process(table.tHead);
+      if (focus) table.tHead.querySelector(`[data-sort="${focus}"]`).focus({ preventScroll: true });
+      moveRows(Array.from(body.rows), () => body.append(...want.map((k) => mine.get(k))));
+      root.dispatchEvent(new CustomEvent("ss-reorder"));
+      const by = table.tHead.querySelector("[aria-sort] [data-sort]");
+      const url = new URL(window.location.href);
+      url.searchParams.set("sort", by ? by.dataset.sort : "played_at");
+      window.history.replaceState(window.history.state, "", url.href);
+    }
+
+    const tops = (list) => new Map(Array.from(list.querySelectorAll("[data-note]:not(.ss-out)"))
+      .map((el) => [el.dataset.note, { el, top: el.offsetTop, width: el.offsetWidth }]));
+    let before = null;
+    document.body.addEventListener("htmx:beforeSwap", (ev) => {
+      const target = ev.detail.target;
+      if (ev.detail.xhr.status >= 400) return;
+      const table = target.id === "attempts" && target.querySelector(".lb");
+      if (table) sorted(ev, table);
+      if (target.id === "note-list") before = tops(target);
+    });
+    document.body.addEventListener("htmx:afterSwap", () => {
+      const list = document.getElementById("note-list");
+      if (!before || !list) return;
+      const was = before;
+      const now = tops(list);
+      before = null;
+      now.forEach(({ el, top }, id) => {
+        const old = was.get(id);
+        const y = old && !still.matches ? old.top - top : 0;
+        if (old && !y) return;
+        play(el, [{ opacity: old ? 1 : 0, transform: `translateY(${y}px)` }, { opacity: 1, transform: "none" }],
+             { duration: SS.row, easing: OUT_QUINT });
+      });
+      was.forEach(({ el, top, width }, id) => {
+        if (now.has(id)) return;
+        const ghost = el.cloneNode(true);
+        ghost.removeAttribute("data-note");
+        ghost.classList.add("ss-out");
+        ghost.inert = true;
+        Object.assign(ghost.style, { top: `${top}px`, width: `${width}px` });
+        (list.querySelector(".notes") || list).append(ghost);
+        const x = still.matches ? 0 : SS.rowOutX;
+        ghost.animate([{ opacity: 1 }, { opacity: 0, transform: `translateX(${x}px)` }],
+                      { duration: SS.rowOut, easing: OUT_QUINT, fill: "forwards" }).onfinish = () => ghost.remove();
+      });
+    });
+    const form = root.querySelector("[data-live-form]");
+    if (!form) return;
+    form.addEventListener("htmx:afterRequest", (ev) => {
+      if (ev.target !== form) return;
+      const xhr = ev.detail.xhr;
+      const msg = form.querySelector(".form-msg");
+      msg.textContent = ev.detail.successful ? "" : (xhr.status === 400
+        ? "Not saved: check the time, like 2:14.312." : "Not saved: the server did not answer.");
+      if (ev.detail.successful) form.reset();
+    });
+  }
+
   /* --------------------------------------------------------------- init -- */
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -953,6 +1243,12 @@
     initPickers();
     initScope();
     document.querySelectorAll("[data-ss]").forEach(initSongSelect);
+    initTabs();
+    const map = document.querySelector("article.map");
+    if (map) {
+      initResult(map);
+      initLiveLists(map);
+    }
     const run = document.querySelector("[data-run-id]");
     if (run) {
       const canvas = document.getElementById("hiterror");

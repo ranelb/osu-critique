@@ -1,0 +1,57 @@
+{#- The selected attempt as lazer's results panel lying on its side
+    (AccuracyCircle, StatisticDisplay). The ring, the number, the counts and
+    the letter are shared and roll to the picked run (app.js:initResult); what
+    is text lives in one pane per attempt. -#}
+{% from "partials/map_bits.html" import mod_pills with context %}
+{% set p = picked %}
+{% set acc = p.accuracy if p.accuracy is not none else 0 %}
+<div class="rings" aria-hidden="true">
+  <svg viewBox="0 0 200 200">
+    <defs><linearGradient id="acc-g" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#7CF6FF"/><stop offset="1" stop-color="#BAFFA9"/></linearGradient></defs>
+    <circle class="r-back" cx="100" cy="100" r="92"/>
+    <g transform="rotate(-90 100 100)">
+      {# one arc per grade, 2/360 apart: where the next one starts #}
+      {% for key, a, b in [('D', 0, 0.7), ('C', 0.7, 0.8), ('B', 0.8, 0.9), ('A', 0.9, 0.95), ('S', 0.95, 0.99), ('SS', 0.99, 1)] %}
+      <circle class="r-grade rk-{{ key }}" cx="100" cy="100" r="79" pathLength="360"
+              stroke-dasharray="{{ ((b - a) * 360 - 2) | round(2) }} 360" stroke-dashoffset="{{ (-a * 360 - 1) | round(2) }}"/>
+      {% endfor %}
+      <circle class="r-acc" data-roll-arc cx="100" cy="100" r="92" pathLength="100" stroke-dasharray="{{ (acc * 100) | round(3) }} 200"/>
+    </g>
+  </svg>
+  <span class="r-letter"><b class="rk-{{ p.grade.key or 'none' }}{{ ' silver' if p.grade.silver }}" data-letter>{{ p.grade.letter }}</b></span>
+</div>
+<div class="r-main">
+  <p class="r-acc-n"><span data-roll="acc" data-digits="2">{{ '%.2f' | format(acc * 100) }}</span><small>%</small></p>
+  <div class="r-panes">
+  {% for a in attempts %}
+    <div class="ss-detail" data-ss-for="{{ a.run_id }}"{% if a is not sameas p %} hidden{% endif %}>
+      <p class="r-cap">{{ 'best attempt' if a.is_best else 'attempt ' ~ a.no ~ ' of ' ~ n_attempts }} · {{ a.when[:10] }}<span class="hide-s"> {{ a.when[11:] }}</span>
+        <a class="gloss-mark" href="/learn#accuracy" title="the classic formula; osu!lazer's results screen usually reads higher, so its rank can be one better">?</a></p>
+      <p class="r-mods">{{ mod_pills(a.mods) }}{% if a.ur is not none %}<span>UR {{ a.ur | num(0) }}</span>{% endif %}{% if a.pp %}<span>{{ a.pp | num(0) }} pp</span>{% endif %}
+        {% if not a.trust_ok %}<span class="bad" title="the judgement here differs from the game's own counts">counts differ</span>{% endif %}</p>
+      <a class="shb r-open" href="/run/{{ a.run_id }}"><span>open run →</span></a>
+    </div>
+  {% endfor %}
+  </div>
+</div>
+<dl class="r-stats">
+  {% for key, label in [('300', '300'), ('100', '100'), ('50', '50'), ('miss', 'miss'), ('combo', 'combo')] %}
+  {% set v = p.max_combo if key == 'combo' else (p.miss if key == 'miss' else p.counts[key]) %}
+  <div><dt>{{ label }}</dt><dd class="j-{{ key }}"><span data-roll="{{ key }}">{{ v if v is not none else '–' }}</span>{{ 'x' if key == 'combo' }}</dd></div>
+  {% endfor %}
+</dl>
+<div class="r-delta">
+{% for a in attempts %}
+  <div class="ss-detail" data-ss-for="{{ a.run_id }}"{% if a is not sameas p %} hidden{% endif %}>
+  {% if a.versus %}
+    <h3>first → {{ 'best' if a.is_best else 'attempt ' ~ a.no }}</h3>
+    <div class="vs">
+    {% for r in a.versus %}<span>{{ r.label }}</span><b>{{ r.a }} → {{ r.b }}</b><i class="{{ r.tone }}">{{ r.text }}</i>{% endfor %}
+    </div>
+  {% else %}
+    <h3>compared</h3>
+    <p class="r-note">{{ a.note }}</p>
+  {% endif %}
+  </div>
+{% endfor %}
+</div>
