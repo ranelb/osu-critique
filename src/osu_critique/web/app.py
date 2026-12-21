@@ -231,6 +231,14 @@ def star_colour(value) -> str:
     return STAR_SPECTRUM[-1][1]
 
 
+def star_ink(value) -> str:
+    """Text colour on a ``star_colour`` pill: black, white from 6.2★ up.
+
+    Lazer goes orange at 6.5★, which is under 4.5:1 on the lighter purples;
+    white from this point keeps WCAG AA over the whole spectrum."""
+    return "#fff" if value is not None and float(value) >= 6.2 else "#000"
+
+
 #: lazer gives each overlay its own hue (``OverlayColourScheme``); a section
 #: of this site does the same. The first matching prefix wins.
 SECTION_HUES = (
@@ -355,7 +363,7 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
                                  clock=clock, mmss=mmss, ts=ts,
                                  fmt_t=annotations.fmt_time, md=markdown.render,
                                  label=labels.name, label_anchor=labels.anchor,
-                                 star_colour=star_colour)
+                                 star_colour=star_colour, star_ink=star_ink)
     # Static assets are busted by their own fingerprint, not the release number:
     # editing style.css and reloading used to show the old file, which reads as
     # a CSS bug. Two runs of the same build with an edited file now differ.

@@ -85,11 +85,23 @@ is six named steps (`--t-label` … `--t-h1`).
 selected pick's cover is blurred behind it (the **blur** setting on `/settings`,
 on by default; off makes it sharp), the left wedges hold the title, the
 difficulty and why the pick was made, and the carousel on the right groups the
-picks by bucket and reason (`dashboard.pick_groups`). Selecting a pick is a
-plain link, `/?pick=<md5>#w-recommend`, so it needs no JavaScript and a refresh
-keeps the selection; an unknown md5 falls back to the first pick. The footer
-holds Queue (posts `/queue/add`), Reroll (the next pick, wrapping) and Options
-(`/settings`), with the disc beside them.
+picks by bucket and reason (`dashboard.pick_groups`). The footer is the card's
+last row: Queue (posts `/queue/add`), Reroll (the next pick, wrapping) and
+Options (`/settings`), with the disc beside them. The filter chips and the notes
+sit outside the card, because small text never goes straight on a cover.
+
+Selecting a pick (a panel, a group header, Reroll, or arrow up/down in the
+carousel) changes the card **in place**. The server renders every pick, at most
+nine, and hides all but one; `initSongSelect` in `app.js` toggles them. A hidden
+pick's hero cover is fetched only when it is selected. Each pick has its own
+footer, so Queue and open in osu! always post the pick on screen. Every control
+is still a link to `/?pick=<md5>#w-recommend`: without script it loads that page,
+with script the address follows by `replaceState`, and an unknown md5 falls back
+to the first pick. The map page is one explicit link in the details.
+
+The script knows nothing about picks: any list with a `[data-ss="<query param>"]`
+root and the `data-ss-*` hooks listed above `initSongSelect` gets the same
+behaviour.
 
 **Home** leads with the last session. When the session and goal widgets sit next
 to each other in the layout they share a row (`.duo`); otherwise each takes the
@@ -100,8 +112,9 @@ Rules that stay:
 
 - **An image earns its place.** Covers come from `/api/cover/<md5>`; the home
   header uses the map you played last (`dashboard.hero()`).
-- **One motion.** The accuracy line draws itself once; `prefers-reduced-motion`
-  removes it and the cover hover scale.
+- **Two motions.** The accuracy line draws itself once, and song select slides
+  and cross-fades to the new selection; `prefers-reduced-motion` removes both,
+  and the cover hover scale.
 - **No ALL-CAPS chrome.** `text-transform: uppercase` appears nowhere.
 - **The chart colour is the verdict.** A week's dot is cyan at or above your own
   median and amber below it.

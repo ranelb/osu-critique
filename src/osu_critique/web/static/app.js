@@ -619,12 +619,118 @@
     });
   }
 
+  /* ------------------------------------------------------- song select -- */
+
+  /* One song-select list, toggled in place. The server renders every item and
+     hides all but the selected one, so this only flips `hidden` and a few
+     classes; without script every control is still a ?<param>=<key> link.
+     Hooks (all inside the [data-ss="<param>"] root):
+       data-ss-pick="<key>"  a control that selects <key> (panel, group, reroll)
+       data-ss-item="<key>"  the list panel for <key> (gets .exp + aria-current)
+       data-ss-in="<group>"  a panel shown only while its group is open
+       data-ss-group="<g>"   a group header (gets .open + aria-expanded)
+       data-ss-for="<key>"   anything shown only while <key> is selected
+       data-ss-cover="<url>" on a [data-ss-for] pane: the backdrop for <key>
+       data-ss-bg            the backdrop layer, cross-faded to the new cover
+       data-ss-list          the list; ArrowUp/ArrowDown move the selection
+       data-ss-role="<r>"    focus follows a control to the new pane's twin */
+  function initSongSelect(root) {
+    const param = root.dataset.ss || "pick";
+    const items = Array.from(root.querySelectorAll("[data-ss-item]"));
+    if (!items.length) return;
+    const order = items.map((el) => el.dataset.ssItem);
+    const selected = items.find((el) => el.getAttribute("aria-current") === "true");
+    let current = (selected || items[0]).dataset.ssItem;
+    let coverToken = 0;
+
+    function swapCover(url) {
+      if (!url) return;
+      const token = ++coverToken;
+      const img = new Image();
+      img.onload = img.onerror = () => {
+        if (token !== coverToken) return;
+        const under = Array.from(root.querySelectorAll("[data-ss-bg]"));
+        const top = under[under.length - 1];
+        if (!top) return;
+        const layer = top.cloneNode(false);
+        layer.style.backgroundImage = `url("${url}")`;
+        layer.classList.add("ss-fade");
+        top.after(layer);
+        layer.getBoundingClientRect();  // commit the faded state before fading in
+        layer.classList.remove("ss-fade");
+        // only the layers below this one: a quicker click may have added another
+        setTimeout(() => under.forEach((el) => el.remove()), 450);
+      };
+      img.src = url;
+    }
+
+    function select(key) {
+      const at = order.indexOf(key);
+      if (at < 0 || key === current) return;
+      const had = document.activeElement;
+      const role = had && root.contains(had) ? had.dataset.ssRole : null;
+      current = key;
+      const group = items[at].dataset.ssIn;
+      root.querySelectorAll("[data-ss-for]").forEach((el) => {
+        el.hidden = el.dataset.ssFor !== key;
+      });
+      root.querySelectorAll("[data-ss-in]").forEach((el) => {
+        el.hidden = el.dataset.ssIn !== group;
+      });
+      root.querySelectorAll("[data-ss-group]").forEach((el) => {
+        const open = el.dataset.ssGroup === group;
+        el.classList.toggle("open", open);
+        el.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+      items.forEach((el) => {
+        const on = el.dataset.ssItem === key;
+        el.classList.toggle("exp", on);
+        if (on) el.setAttribute("aria-current", "true");
+        else el.removeAttribute("aria-current");
+      });
+      const pane = root.querySelector(`[data-ss-for="${CSS.escape(key)}"][data-ss-cover]`);
+      if (pane) swapCover(pane.dataset.ssCover);
+      // the address follows, so a refresh or a shared link shows the same pick;
+      // replaceState neither scrolls nor stacks history entries
+      const url = new URL(window.location.href);
+      url.searchParams.set(param, key);
+      window.history.replaceState(window.history.state, "", url);
+      // a control that just got hidden (reroll, queue) hands focus to its twin
+      if (had && had.closest("[hidden]")) {
+        const twin = role && root.querySelector(`[data-ss-for="${CSS.escape(key)}"] [data-ss-role="${role}"]`);
+        (twin || items[at]).focus({ preventScroll: true });
+      }
+    }
+
+    root.addEventListener("click", (ev) => {
+      const ctl = ev.target.closest("[data-ss-pick]");
+      if (!ctl || !root.contains(ctl)) return;
+      if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+      ev.preventDefault();
+      select(ctl.dataset.ssPick);
+    });
+    const list = root.querySelector("[data-ss-list]");
+    if (list) {
+      list.addEventListener("keydown", (ev) => {
+        if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+        ev.preventDefault();
+        const step = ev.key === "ArrowDown" ? 1 : -1;
+        const key = order[(order.indexOf(current) + step + order.length) % order.length];
+        select(key);
+        const el = items[order.indexOf(key)];
+        el.focus({ preventScroll: true });
+        el.scrollIntoView({ block: "nearest" });
+      });
+    }
+  }
+
   /* --------------------------------------------------------------- init -- */
 
   document.addEventListener("DOMContentLoaded", () => {
     initRail();
     initPickers();
     initScope();
+    document.querySelectorAll("[data-ss]").forEach(initSongSelect);
     const run = document.querySelector("[data-run-id]");
     if (run) {
       const canvas = document.getElementById("hiterror");

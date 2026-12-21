@@ -435,6 +435,10 @@ def pick_groups(recommendations: list, pick: str | None = None) -> dict:
     not one of the picks selects the first. ``next`` is the pick after the
     selected one, wrapping, which is what "reroll" moves to: the recommender
     is deterministic, so a reroll walks the list instead of rolling dice.
+
+    Every pick is rendered (the page toggles between them in place, see
+    ``initSongSelect`` in ``app.js``), so each item carries its own ``next``
+    and its index in the list as well.
     """
     recs = list(recommendations or [])
     if not recs:
@@ -457,7 +461,9 @@ def pick_groups(recommendations: list, pick: str | None = None) -> dict:
             }
             groups.append(by_key[key])
         group = by_key[key]
-        group["picks"].append({"index": i, "selected": i == at, "card": c})
+        group["picks"].append({
+            "index": i, "selected": i == at, "card": c,
+            "next": md5s[(i + 1) % len(recs)] if len(recs) > 1 else None})
         if i == at:
             group["open"] = True
     return {"selected": recs[at], "index": at,

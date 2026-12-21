@@ -17,8 +17,11 @@
         {% if t.best %}<span class="trend-delta">best week {{ t.best.week }}
           at {{ t.best.accuracy | num(2) }}%</span>{% endif %}
       </div>
-      {# Percentage coordinates in a 100x100 box, stretched by CSS: no JS, and the
-         line draws itself once because pathLength normalises the dash to 100. #}
+      {# Percentage coordinates in a 100x100 box, stretched by CSS: no JS. Every
+         stroke is non-scaling, so the line keeps one thickness whatever its slope,
+         and a dot is a zero-length round-capped stroke: a circle at any aspect.
+         The line is revealed by a clip-path, not a dash, so its length never
+         depends on how a non-scaling dash is measured. #}
       <svg class="trend" viewBox="0 0 100 100" preserveAspectRatio="none"
            role="img" aria-label="mean accuracy per week, {{ t.lo | num(1) }}% to {{ t.hi | num(1) }}%">
         <defs>
@@ -37,12 +40,12 @@
         {% endif %}
         <polygon class="area"
                  points="{% for p in t.points %}{{ p.x }},{{ p.y }} {% endfor %}100,100 0,100"></polygon>
-        <polyline class="line" pathLength="100"
+        <polyline class="line"
                   points="{% for p in t.points %}{{ p.x }},{{ p.y }} {% endfor %}"></polyline>
         {% for p in t.points %}
-        <circle class="dot{{ ' under' if p.under }}{{ ' thin' if p.thin }}" cx="{{ p.x }}" cy="{{ p.y }}" r="1">
+        <path class="dot{{ ' under' if p.under }}{{ ' thin' if p.thin }}" d="M{{ p.x }},{{ p.y }}h0">
           <title>{{ p.week }}: {{ p.accuracy | num(2) }}% over {{ p.n }} completed plays{% if p.thin %} (too few to count){% endif %}{% if p.ur %} · UR {{ p.ur | num(1) }} (n = {{ p.ur_n }}){% endif %}</title>
-        </circle>
+        </path>
         {% endfor %}
       </svg>
     </div>

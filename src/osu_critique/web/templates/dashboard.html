@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "partials/osu.html" import open_in_osu with context %}
 {% block title %}dashboard · osu-critique{% endblock %}
-{% block scripts %}<script src="/static/htmx.min.js" defer></script>{% endblock %}
+{% block scripts %}<script src="/static/app.js?v={{ asset_v }}" defer></script><script src="/static/htmx.min.js" defer></script>{% endblock %}
 {% block main_class %}dash-main{% endblock %}
 {% block overlay %}
 {% set h = data.hero %}

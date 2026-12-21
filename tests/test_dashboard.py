@@ -7,6 +7,7 @@ never blank the page — that is the failure mode a config UI always ships with.
 from __future__ import annotations
 
 import json
+from html.parser import HTMLParser
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -717,7 +718,8 @@ def test_home_sets_the_hue_and_the_nav_reaches_every_section(client):
 
 def test_a_pick_in_the_query_string_is_the_selected_one(client):
     html = client.get(f"/?pick={MAP_NEW}").text
-    assert f'class="twedge-title" href="/map/{MAP_NEW}"' in html
+    assert f'data-ss-item="{MAP_NEW}"' in html
+    assert MAP_NEW in _shown(html, "ss-detail")
     assert 'aria-current="true"' in html
     # an unknown pick falls back to the first instead of failing
     assert client.get("/?pick=nope").status_code == 200
@@ -747,3 +749,150 @@ def test_session_and_goal_share_a_row_only_when_adjacent(client, settings_file):
 
 def html_duo(html: str) -> bool:
     return '<div class="duo">' in html
+
+
+def test_star_ink_stays_readable_on_every_star_colour():
+    from osu_critique.web.app import star_colour, star_ink
+
+    def lum(hexa):
+        hexa = hexa if len(hexa) == 7 else "#" + "".join(c * 2 for c in hexa[1:])
+        rgb = [int(hexa[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, b = [v / 12.92 if v <= .03928 else ((v + .055) / 1.055) ** 2.4 for v in rgb]
+        return .2126 * r + .7152 * g + .0722 * b
+    for tenth in range(0, 101):
+        a, b = sorted((lum(star_colour(tenth / 10)), lum(star_ink(tenth / 10))))
+        assert (b + .05) / (a + .05) >= 4.5, tenth / 10
+
+
+# -------------------------------------------- play next: song select in place --
+
+class _Tree(HTMLParser):
+    """Just enough of a DOM for structure assertions: tag, attrs, children, text."""
+    VOID = {"input", "br", "img", "meta", "link", "hr", "source", "wbr"}
+
+    def __init__(self, html: str):
+        super().__init__()
+        self.root = {"tag": "#root", "attrs": {}, "kids": [], "text": ""}
+        self.stack = [self.root]
+        self.feed(html)
+
+    def handle_starttag(self, tag, attrs):
+        node = {"tag": tag, "attrs": dict(attrs), "kids": [], "text": ""}
+        self.stack[-1]["kids"].append(node)
+        if tag not in self.VOID:
+            self.stack.append(node)
+
+    def handle_endtag(self, tag):
+        for i in range(len(self.stack) - 1, 0, -1):
+            if self.stack[i]["tag"] == tag:
+                del self.stack[i:]
+                return
+
+    def handle_data(self, data):
+        for node in self.stack:
+            node["text"] += data
+
+    def find(self, pred, node=None):
+        node = node or self.root
+        for kid in node["kids"]:
+            if pred(kid):
+                yield kid
+            yield from self.find(pred, kid)
+
+
+def _cls(node) -> list[str]:
+    return (node["attrs"].get("class") or "").split()
+
+
+def _shown(html: str, cls: str) -> list[str]:
+    """``data-ss-for`` keys of the ``cls`` panes that are not hidden."""
+    tree = _Tree(html)
+    return [n["attrs"]["data-ss-for"] for n in tree.find(
+        lambda n: cls in _cls(n) and "data-ss-for" in n["attrs"])
+        if "hidden" not in n["attrs"]]
+
+
+def _card_node(html: str):
+    return next(_Tree(html).find(lambda n: n["attrs"].get("data-ss") == "pick"))
+
+
+def test_play_next_footer_is_the_cards_last_row_and_the_notes_sit_below(client):
+    html = client.get("/").text
+    card = _card_node(html)
+    kids = [_cls(k) for k in card["kids"]]
+    # the per-pick footers are the trailing children of the card, nothing after
+    first_foot = next(i for i, c in enumerate(kids) if "ss-foot" in c)
+    assert first_foot > 0 and all("ss-foot" in c for c in kids[first_foot:])
+    # the notes and the filter chips are outside the card, on the page
+    assert "how these were picked" not in card["text"]
+    assert "Chosen against" not in card["text"]
+    section = next(_Tree(html).find(lambda n: n["attrs"].get("id") == "w-recommend"))
+    assert "how these were picked" in section["text"]
+    assert html.index('data-ss="pick"') < html.index("how these were picked")
+
+
+def test_play_next_renders_every_pick_and_shows_only_the_selected_one(client):
+    html = client.get("/").text
+    keys = [n["attrs"]["data-ss-item"] for n in _Tree(html).find(
+        lambda n: "data-ss-item" in n["attrs"])]
+    assert keys, "the fixture corpus must recommend at least one map"
+    for cls in ("ss-detail", "ss-foot"):
+        panes = [n["attrs"]["data-ss-for"] for n in _Tree(html).find(
+            lambda n, c=cls: c in _cls(n) and "data-ss-for" in n["attrs"])]
+        assert sorted(panes) == sorted(keys)
+        assert _shown(html, cls) == [keys[0]]
+    for key in keys:
+        # every pick is selectable in place and still a plain link without script
+        assert f'href="/?pick={key}#w-recommend"' in html
+    if len(keys) > 1:
+        other = keys[1]
+        moved = client.get(f"/?pick={other}").text
+        assert _shown(moved, "ss-detail") == [other] == _shown(moved, "ss-foot")
+
+
+def test_play_next_panels_select_and_the_map_page_is_one_explicit_link(client):
+    html = client.get("/").text
+    tree = _Tree(html)
+    carousel = next(tree.find(lambda n: "data-ss-list" in n["attrs"]))
+    links = [n for n in tree.find(lambda n: n["tag"] == "a", carousel)]
+    assert links and all("data-ss-pick" in a["attrs"] for a in links)
+    assert not any(a["attrs"]["href"].startswith("/map/") for a in links)
+    for detail in tree.find(lambda n: "ss-detail" in _cls(n)):
+        key = detail["attrs"]["data-ss-for"]
+        maps = [a for a in tree.find(lambda n: n["tag"] == "a" and
+                                     n["attrs"].get("href", "").startswith("/map/"), detail)]
+        assert [a["attrs"]["href"] for a in maps] == [f"/map/{key}"]
+        assert maps[0]["attrs"].get("data-ss-role") == "map"
+
+
+def test_play_next_actions_act_on_their_own_pick(client):
+    html = client.get("/").text
+    tree = _Tree(html)
+    keys = [n["attrs"]["data-ss-item"] for n in tree.find(lambda n: "data-ss-item" in n["attrs"])]
+    for foot in tree.find(lambda n: "ss-foot" in _cls(n)):
+        key = foot["attrs"]["data-ss-for"]
+        md5s = {n["attrs"]["value"] for n in tree.find(
+            lambda n: n["tag"] == "input" and n["attrs"].get("name") == "md5", foot)}
+        # queue (unless already queued) and open-in-osu! post this pick and come back to it
+        assert md5s <= {key} and md5s
+        nexts = {n["attrs"]["value"] for n in tree.find(
+            lambda n: n["tag"] == "input" and n["attrs"].get("name") == "next", foot)}
+        assert nexts == {f"/?pick={key}#w-recommend"}
+        rerolls = list(tree.find(lambda n: n["attrs"].get("data-ss-role") == "reroll", foot))
+        if len(keys) > 1:
+            want = keys[(keys.index(key) + 1) % len(keys)]
+            assert [r["attrs"]["data-ss-pick"] for r in rerolls] == [want]
+        else:
+            assert rerolls == []
+
+
+def test_play_next_selection_script_is_wired(client):
+    # the page has to load the script: without it every click is a page load
+    assert '<script src="/static/app.js?v=' in client.get("/").text
+    js = client.get("/static/app.js").text
+    assert "function initSongSelect(root)" in js
+    assert 'document.querySelectorAll("[data-ss]").forEach(initSongSelect)' in js
+    body = js[js.index("function initSongSelect(root)"):js.index("/* --------------------------------------------------------------- init -- */")]
+    # selecting never navigates: it rewrites the address in place
+    assert "history.replaceState" in body
+    assert "location.assign" not in body and "location.href =" not in body
