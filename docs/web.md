@@ -170,8 +170,13 @@ lead sentence, the map's facts and the set's difficulties.
   best run is shown first. A table row, a chart dot or arrow up/down picks
   another; "open run" is the link that leaves the page. While the panel is
   scrolled away, a picked run is repeated in a bar at the bottom (`.r-dock`).
-- **The rank** uses lazer's cutoffs on the classic accuracy the site shows, so a
-  play near a cutoff can read one grade lower than in the game.
+- **The rank** is the game's own when the sidecar has `score_meta.rank`
+  (`mapview.grade`), and lazer's accuracy is then computed from the same block
+  (`mapview.lazer_accuracy`) and marked by a notch on the ring. Without the
+  block, lazer's cutoffs are applied to the classic accuracy, which can land one
+  grade low; that letter is outlined and labelled as an estimate. The big number
+  is the classic accuracy in both cases. Older runs get the real rank only by
+  analysing the replay again.
 - **What to do here** is the first rule in `mapview.lead` that applies: never
   played, no completed run, misses in one place, the same pattern every run, one
   run, almost no misses, nothing stands out. `hot_section` names a place only

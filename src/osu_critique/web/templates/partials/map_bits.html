@@ -1,9 +1,15 @@
 {# Small pieces the map page repeats: grade, mods, a labelled bar, a panel that
    belongs to some tabs. #}
 
-{# lazer's DrawableRank as a pill #}
+{# lazer's DrawableRank as a pill; outlined when the letter is our estimate #}
 {% macro rank_pill(g) -%}
-<span class="rank rk-{{ g.key or 'none' }}{{ ' silver' if g.silver }}">{{ g.letter }}</span>
+<span class="rank rk-{{ g.key or 'none' }}{{ ' silver' if g.silver }}{{ ' est' if g.est }}"{% if g.est %} title="estimated from classic accuracy; the game may show one grade higher"{% endif %}>{{ g.letter }}</span>
+{%- endmacro %}
+
+{# which accuracy the big number is, and where the letter comes from #}
+{% macro acc_source(g) -%}
+<p class="r-src">{% if g.lazer is not none %}lazer <b>{{ '%.2f' | format(g.lazer * 100) }}%</b> · rank from the game{% elif g.est %}rank estimated from it{% elif g.key == 'F' %}a failed run ranks F{% elif g.key %}rank from the game{% else %}no rank{% endif %}
+  <a class="gloss-mark" href="/learn#accuracy" title="{% if g.est %}this replay does not carry the game's own rank; lazer also counts slider ticks and ends, so it may show one grade higher{% else %}classic counts circles, sliders and spinners once each; lazer also counts slider ticks and ends{% endif %}">?</a></p>
 {%- endmacro %}
 
 {% macro mod_pills(mods) -%}

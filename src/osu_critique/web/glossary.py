@@ -41,7 +41,11 @@ TERMS = (
         "how": ["read from the replay's recorded counts, not from our judgement",
                 "the stable formula for every play, lazer ones included, so all runs "
                 "share one scale",
-                "a failed play only counts the part that was played"],
+                "a failed play only counts the part that was played",
+                "the rank letter is the game's own when the replay carries it "
+                "(osu!lazer replays read since that block is stored); an outlined "
+                "letter is estimated from the classic number and can be one grade "
+                "lower than in the game"],
         "doc": "../metrics.md",
     },
     {

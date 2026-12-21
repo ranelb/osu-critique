@@ -976,16 +976,11 @@
 
   /* The results panel: ring, number and counts are shared by all runs and roll
      from whatever they show now to the picked run. */
-  function initResult(root) {
-    const box = document.getElementById("result");
-    if (!box) return;
+  function resultPanel(box, root) {
     const { still } = makeMotion();
     const arc = box.querySelector("[data-roll-arc]");
-    const mark = document.querySelector(".pg-mark");
+    const notch = box.querySelector("[data-lz]");
     const rolls = Array.from(root.querySelectorAll("[data-roll]"));
-    const dock = root.querySelector(".r-dock");
-    let picked = false;
-    let away = false;
     const shown = {};
     rolls.forEach((el) => { shown[el.dataset.roll] = Number(el.textContent) || 0; });
     let frame = null;
@@ -1017,6 +1012,34 @@
       });
     }
 
+    return function show(run) {
+      const from = { ...shown };
+      const start = performance.now();
+      cancelAnimationFrame(frame);
+      letter(run);
+      notch.classList.toggle("off", run.lz === null);
+      if (run.lz !== null) notch.style.setProperty("--lz", `${run.lz * 3.6}deg`);
+      const tick = (now) => {
+        const t = still.matches ? 1 : Math.min(1, Math.max(0, now - start) / RESULT.roll);
+        const k = outPow10(t);
+        Object.keys(shown).forEach((n) => { shown[n] = from[n] + ((run[n] || 0) - from[n]) * k; });
+        draw(run, t === 1);
+        if (t < 1) frame = requestAnimationFrame(tick);
+      };
+      tick(start);
+    };
+  }
+
+  function initResult(root) {
+    const box = document.getElementById("result");
+    if (!box) return;
+    const { still } = makeMotion();
+    const show = resultPanel(box, root);
+    const mark = document.querySelector(".pg-mark");
+    const dock = root.querySelector(".r-dock");
+    let picked = false;
+    let away = false;
+
     /* the picked run stays in sight: its line rises while the panel is away */
     function dockUp() {
       if (!dock) return;
@@ -1038,27 +1061,16 @@
     root.addEventListener("ss-select", (ev) => {
       const key = CSS.escape(ev.detail.key);
       const run = JSON.parse(root.querySelector(`[data-ss-item="${key}"]`).dataset.run);
-      const from = { ...shown };
-      const start = performance.now();
-      cancelAnimationFrame(frame);
-      letter(run);
+      show(run);
       if (dock) {
         picked = true;
         dock.querySelector("[data-dock-no]").textContent = run.no;
         const rank = dock.querySelector("[data-dock-rank]");
         rank.textContent = run.letter;
-        rank.className = `rank ${run.cls}`;
+        rank.className = `rank ${run.cls}${run.est ? " est" : ""}`;
         dock.querySelector("[data-dock-open]").href = `/run/${encodeURIComponent(ev.detail.key)}`;
         dockUp();
       }
-      const tick = (now) => {
-        const t = still.matches ? 1 : Math.min(1, Math.max(0, now - start) / RESULT.roll);
-        const k = outPow10(t);
-        Object.keys(shown).forEach((n) => { shown[n] = from[n] + ((run[n] || 0) - from[n]) * k; });
-        draw(run, t === 1);
-        if (t < 1) frame = requestAnimationFrame(tick);
-      };
-      tick(start);
       if (mark) {
         const dot = root.querySelector(`.progress-plot [data-ss-pick="${key}"] .dot`);
         mark.style.opacity = dot ? 1 : 0;
