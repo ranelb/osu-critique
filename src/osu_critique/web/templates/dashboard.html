@@ -1,10 +1,45 @@
 {% extends "base.html" %}
-{% from "partials/rail.html" import rail with context %}
 {% from "partials/osu.html" import open_in_osu with context %}
 {% block title %}dashboard · osu-critique{% endblock %}
-{% block scripts %}<script src="/static/htmx.min.js" defer></script>{% endblock %}
-{% block main_class %}has-rail{% endblock %}
-{% block rail %}{{ rail(toc, 'dashboard') }}{% endblock %}
+{% block scripts %}<script src="/static/app.js?v={{ asset_v }}" defer></script><script src="/static/htmx.min.js" defer></script>{% endblock %}
+{% block main_class %}dash-main{% endblock %}
+{% block overlay %}
+{% set h = data.hero %}
+{# lazer's overlay header: the section's hue, the last play's cover behind the
+   title, and the blocks as tabs (the rail's job on the other pages). #}
+<header class="ohead">
+  {# a background, not an <img>: a map without a cover shows the plain header
+     instead of a broken-image icon, and no script is needed to hide it #}
+  {% if h %}<div class="ohead-cover" aria-hidden="true"
+       style="background-image: url('/api/cover/{{ h.last.beatmap_md5 }}?size=hero')"></div>{% endif %}
+  <div class="ohead-title">
+    <span class="ohead-icon" aria-hidden="true"></span>
+    <div class="ohead-text">
+      <p class="ohead-name" aria-hidden="true">home <b>since last time</b></p>
+      {% if h %}
+      {# One line. The 30-day window is quoted only when something happened in it. #}
+      <p class="hero-line" id="hero">
+        <b>{{ h.player }}</b> <span class="sep">·</span>
+        {% if h.last_days is none %}Last play unknown{% elif h.last_days == 0 %}Played today{% else %}Last play {{ h.last_days }} d ago{% endif %}:
+        <a href="/run/{{ h.last.run_id }}">{{ h.last.map }}</a>
+        <span class="muted">{{ h.last.mods }} · {{ h.last.accuracy | pct }}</span>
+        <span class="sep">·</span>
+        {% if h.recent %}30 d: {{ h.recent.plays }} plays, {{ h.recent.accuracy | num(1) }}%
+        <span class="sep">·</span>{% endif %}
+        90 d: {{ h.form.plays }} plays, {{ h.form.accuracy | num(1) }}%
+      </p>
+      {% else %}
+      <p class="hero-line muted">no runs yet — analyze one to see it here</p>
+      {% endif %}
+    </div>
+  </div>
+  {% if toc %}
+  <nav class="tabs" aria-label="dashboard">
+    {% for e in toc %}<a href="#{{ e.id }}" data-spy="{{ e.id }}">{{ e.label }}{% if e.count is defined and e.count %} <span class="count">{{ e.count }}</span>{% endif %}</a>{% endfor %}
+  </nav>
+  {% endif %}
+</header>
+{% endblock %}
 {% block body %}
 <h1 class="sr-only">dashboard</h1>
 
@@ -23,30 +58,21 @@
 </form>
 {% endif %}
 
-{% set h = data.hero %}
-{% if h %}
-{# One line. The 30-day window is quoted only when something happened in it. #}
-<p class="hero-line" id="hero">
-  <b>{{ h.player }}</b> <span class="sep">·</span>
-  {% if h.last_days is none %}Last play unknown{% elif h.last_days == 0 %}Played today{% else %}Last play {{ h.last_days }} d ago{% endif %}:
-  <a href="/run/{{ h.last.run_id }}">{{ h.last.map }}</a>
-  <span class="muted">{{ h.last.mods }} · {{ h.last.accuracy | pct }}</span>
-  <span class="sep">·</span>
-  {% if h.recent %}30 d: {{ h.recent.plays }} plays, {{ h.recent.accuracy | num(1) }}%
-  <span class="sep">·</span>{% endif %}
-  90 d: {{ h.form.plays }} plays, {{ h.form.accuracy | num(1) }}%
-</p>
-{% else %}
-<section class="page-head">
-  <div><h1>dashboard</h1><p class="muted">no runs yet — analyze one to see it here</p></div>
-</section>
-{% endif %}
-
 {% if not widgets %}
   <p class="empty">Every widget is switched off.
     <a href="/settings">Turn one back on in settings.</a></p>
 {% endif %}
+{# Session and goal share a row when they are next to each other in the
+   settings order; anywhere else each takes the full width, so the order the
+   user chose is never rearranged to fill a hole. #}
+{% set duo = ['session', 'goal'] %}
+<div class="dash">
 {% for w in widgets %}
+  {% set nx = loop.nextitem.id if loop.nextitem else none %}
+  {% set pv = loop.previtem.id if loop.previtem else none %}
+  {% if w.id in duo and nx in duo %}<div class="duo">{% endif %}
   {% include "partials/dash/" ~ w.id ~ ".html" %}
+  {% if w.id in duo and pv in duo %}</div>{% endif %}
 {% endfor %}
+</div>
 {% endblock %}

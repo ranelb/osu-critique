@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0a0c12">
+<meta name="theme-color" content="#171a1c">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -14,22 +14,31 @@
 <link rel="stylesheet" href="/static/style.css?v={{ asset_v }}">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%23ff66aa'/></svg>">
 </head>
-<body>
 {% set p = request.url.path %}
+<body style="--hue: {{ section_hue(p) }}">
+{# lazer's toolbar: one row, a dot per section in that section's hue, the
+   tools at the right. Under 620px the links wrap onto their own row. #}
 <header class="topbar">
-  <a class="brand" href="/">osu<span class="bang">!</span>critique</a>
-  <nav class="nav">
-    <a href="/" {% if p == '/' %}aria-current="page"{% endif %}>dashboard</a>
-    <a href="/maps" {% if p.startswith('/maps') or p.startswith('/map/') %}aria-current="page"{% endif %}>maps</a>
-    <a href="/feed" {% if p.startswith('/feed') %}aria-current="page"{% endif %}>feed</a>
-    <a href="/collections" {% if p.startswith('/collections') %}aria-current="page"{% endif %}>collections</a>
-    <a href="/tags" {% if p.startswith('/tags') %}aria-current="page"{% endif %}>tags</a>
-    <a href="/ask" {% if p.startswith('/ask') %}aria-current="page"{% endif %}>ask</a>
-    <a href="/learn" {% if p.startswith('/learn') %}aria-current="page"{% endif %}>learn</a>
-    <a href="/settings" {% if p.startswith('/settings') %}aria-current="page"{% endif %}>settings</a>
+  <a class="brand" href="/" aria-label="osu!critique, home"><span class="logo" aria-hidden="true"></span><span class="word">osu<span class="bang">!</span>critique</span></a>
+  <nav class="nav" aria-label="sections">
+    {% for href, label, hue, on in [
+      ('/', 'home', 333, p == '/'),
+      ('/maps', 'maps', 200, p.startswith('/maps') or p.startswith('/map/') or p.startswith('/run/')),
+      ('/feed', 'sessions', 255, p.startswith('/feed')),
+      ('/collections', 'collections', 125, p.startswith('/collections')),
+      ('/tags', 'tags', 125, p.startswith('/tags') or p.startswith('/tag/')),
+      ('/ask', 'ask', 45, p.startswith('/ask')),
+    ] %}
+    <a href="{{ href }}"{% if on %} aria-current="page"{% endif %} style="--h: {{ hue }}"><i class="dot" aria-hidden="true"></i>{{ label }}</a>
+    {% endfor %}
   </nav>
-  <span class="ver">v{{ version }}</span>
+  <span class="tools">
+    <a href="/learn" title="learn: what every term on these pages means" {% if p.startswith('/learn') %}aria-current="page"{% endif %}><span class="icon" aria-hidden="true">?</span><span class="tl">learn</span></a>
+    <a href="/settings" title="settings" {% if p.startswith('/settings') %}aria-current="page"{% endif %}><span class="icon" aria-hidden="true">⚙</span><span class="tl">settings</span></a>
+    <span class="ver">v{{ version }}</span>
+  </span>
 </header>
+{% block overlay %}{% endblock %}
 <main class="{% block main_class %}{% endblock %}">
 {% block rail %}{% endblock %}
 <div class="page">

@@ -70,6 +70,13 @@
     <span class="fineprint">Unticking a bucket hides it from the page and from
       the recommendation list.</span>
   </fieldset>
+  <fieldset class="buckets" id="look">
+    <legend class="k">look</legend>
+    <label class="check"><input type="checkbox" name="blur" value="1"
+      {% if settings.blur %}checked{% endif %}> blur the cover behind “Play next”</label>
+    <span class="fineprint">Like lazer's song-select background blur. Off shows
+      the cover sharp, under the same dim.</span>
+  </fieldset>
 
   <h2>Widgets</h2>
   <p class="fineprint">Switch a block off, or move it up and down. Saving is one

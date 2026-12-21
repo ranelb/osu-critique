@@ -20,7 +20,7 @@ skip), then serves until interrupted.
 | `/` | the **dashboard**: a one-line hero (last play, 30 d only when it has plays, 90 d form) and three widgets — play next (3 cards, each with the evidence for why that map), weak spots (one merged list), accuracy+UR trend. See [The dashboard](#the-dashboard). |
 | `/maps` | one card per beatmap: cover, difficulty, star pill, ranked status, attempts, best accuracy, last played. Search by artist/title/difficulty; sort by recency, accuracy, SR, attempts or pp; filter by status or "trustworthy only". 60 cards a page, with a pager. |
 | `/learn` | the glossary: every term the dashboard prints, defined once with an anchor, a one-liner and how it is computed. Linked from every card label (native `title` tooltip) and from the widget headers. See [Teaching](#teaching). |
-| `/settings` | dashboard layout (player, stretch, card count, buckets, widget order/windows), the blacklist manager, and read-only resolved paths. See [Settings](#settings). |
+| `/settings` | dashboard layout (player, stretch, card count, buckets, widget order/windows, the play-next blur), the blacklist manager, and read-only resolved paths. See [Settings](#settings). |
 | `POST /blacklist`, `POST /blacklist/remove` | the × on a card and the manager: add/remove a difficulty or a whole beatmapset. Canonical in `out/blacklist.json` (see [recommend.md](recommend.md)). |
 | `/map/<beatmap_md5>` | hero cover + `[Metadata]` from the `.osu`, star/status pills, attempt table (sortable via htmx, no page reload), the cross-attempt block (first → latest per family/shape, with the `attempts` gate and verdict). |
 | `/run/<run_id>` | the trust banner **first**, then accuracy/UR/counts/combo/hit-error/aim cards, a hit-error-over-time chart, and then five folds: "where it went wrong", the objects worth looking at, the deterministic report as **cards with tables** (see below), the stored LLM critique (read-only, with a link into the tab), and the notes. A left rail jumps between them. |
@@ -39,43 +39,115 @@ that carry no md5. Re-exports of one play share an id; the newest artifact wins.
 
 ## Visual design
 
-The pages are built out of two things the game already owns: **the cover art of
-the maps** and **the four judgement colours**. Colour is semantic, not
-decoration, and that is the whole system:
+The look follows osu!lazer's own overlays, rebuilt from tokens rather than
+copied art. Three things carry it: **a hue per section**, **the four judgement
+colours**, and **the cover art of the maps**.
 
-| token | value | role |
+**Section hue.** Every page sets `--hue` on `<body>` from `section_hue(path)`
+(`web/app.py: SECTION_HUES`): home 333 (pink), maps/map/run 200, sessions 255,
+library pages (tags, collections, blacklist, queue) 125, ask 45, learn 160,
+settings 320. The surfaces are a ramp in that hue, the way lazer's
+`OverlayColourProvider` builds them: `--background6` … `--background1`,
+`--content1/2`, `--light1..4`, `--highlight1`, `--dark1..6`. The old names
+(`--bg`, `--panel`, `--pink`, `--line` …) are aliases onto the ramp, so a page
+that has not been redesigned yet still picks up its section's hue. Each nav
+link carries its own `--h`, so the dot beside it shows where it leads.
+
+| token | role |
+|---|---|
+| `--cyan` `#66ccff` | a 300, and any figure at or above your own median |
+| `--green` / `--c100` | a 100: the easier half of a split, ranked status |
+| `--gold` `#ffcc22` | a 50: below your median, the improver bucket, a warning |
+| `--red` / `--miss` | a miss, the gap you are being shown |
+
+Star ratings use the game's difficulty spectrum (`star_colour` filter,
+`STAR_SPECTRUM` in `web/app.py`, interpolated between the stops).
+
+**Faces**, all OFL and self-hosted (`static/fonts/`, licences beside them,
+`static/VENDOR.md`): **Outfit** stands in for Torus (prose and UI), **Michroma**
+for Venera (the wordmark and display figures only), **JetBrains Mono** for every
+number, table head and bar key, because columns have to line up. The type scale
+is six named steps (`--t-label` … `--t-h1`).
+
+**Components** (all in `static/style.css`):
+
+- `header.topbar`: wordmark, nav, then learn `?` / settings `⚙` icons. The nav
+  wraps onto its own row under 620 px.
+- `.ohead`: the overlay header (cover, section icon, name, tabs). On `/` it says
+  "home **since last time**" and its tabs are the widgets' anchors (`data-spy`).
+- `.shb` and `.osu-open`: sheared buttons (−11.31°, lazer's shear). `open_in_osu`
+  takes a `cls`; `disc` is the pink song-select disc, used only on the play-next
+  card. Elsewhere it stays a plain sheared button.
+- `.status`, `.sr-pill`, `.dot-sr`: ranked status and star pills.
+- Radii: button 7, card 8, panel 10, header 14.
+
+**Play next** (`partials/dash/recommend.html`) is a song-select card: the
+selected pick's cover is blurred behind it (the **blur** setting on `/settings`,
+on by default; off makes it sharp), the left wedges hold the title, the
+difficulty and why the pick was made, and the carousel on the right groups the
+picks by bucket and reason (`dashboard.pick_groups`). The footer is the card's
+last row: Queue (posts `/queue/add`), Reroll (the next pick, wrapping) and
+Options (`/settings`), with the disc beside them. The filter chips and the notes
+sit outside the card, because small text never goes straight on a cover.
+
+Selecting a pick (a panel, a group header, Reroll, or arrow up/down in the
+carousel) changes the card **in place**. The server renders every pick, at most
+nine, and hides all but one; `initSongSelect` in `app.js` moves between them. A
+hidden pick's hero cover is fetched when it is selected or pointed at. The
+counter, Reroll and the arrow keys follow the list as drawn, group by group, not
+the recommender's rank (`pick_groups` numbers them). There is one footer; its
+Queue and disc slots hold one variant per pick, so they always post the pick on
+screen. Every control is still a link to `/?pick=<md5>#w-recommend`: without
+script it loads that page, with script the address follows by `replaceState`,
+and an unknown md5 falls back to the first pick. The map page is one explicit
+link in the details.
+
+**The motion** is FLIP with the Web Animations API. `hidden` flips at once, so a
+click mid-animation acts on the latest pick; what leaves keeps drawing as
+`.ss-out`, inert, until its animation ends. Each animation starts from where the
+element is drawn at that moment, so rapid clicks bend the movement and nothing
+queues. The View Transitions API was not used: a second transition skips the
+first to its end, and the page takes no clicks while one runs. Durations and
+easings are lazer's (ppy/osu `2684b57`, under `osu.Game/`):
+
+| what | motion | source |
 |---|---|---|
-| `--bg` / `--panel` | `#08070d` / `#171223` | violet-black ink and surface — a neutral grey makes every cover look pasted on |
-| `--pink` | `#ff66aa` | osu!'s brand: interaction, the primary action, the current nav item. Nothing else. |
-| `--cyan` | `#66ccff` | a 300, and any figure at or above your own median |
-| `--green` / `--c100` | `#9acd32` / `#88b300` | a 100: the easier half of a split, ranked status |
-| `--gold` | `#ffcc22` | a 50: below your median, the improver bucket, a warning |
-| `--red` / `--miss` | `#ff5f6d` / `#ed2d3f` | a miss, the gap you are being shown |
+| panels, vertical | half the remaining way every 50 ms | `Graphics/Carousel/Carousel.cs:996` |
+| panels, sideways and fading in | 400 ms OutQuint | `Screens/Select/Panel.cs:34,298,380` |
+| a panel arriving | from the place of the panel above it, beneath it | `Carousel.cs:1121-1143` |
+| a panel leaving | 100 px right, 200 ms Out | `Carousel.cs:1147-1158` |
+| group header opening | 500 ms OutQuint | `Screens/Select/PanelGroup.cs:132-142` |
+| details | 100 px left and back, 300 ms OutQuint, old and new overlapping | `Screens/Select/BeatmapMetadataWedge.cs:260-273` |
+| cover | 500 ms OutQuint; waits 150 ms for quick changes to settle | `Screens/Backgrounds/BackgroundScreenBeatmap.cs:105-117`, `Screens/Select/SongSelect.cs:71` |
+| a footer button that differs | 150 ms OutQuint | `Screens/Footer/ScreenFooterButton.cs:246-255` |
 
-Two faces, each with a job: **Poppins** (the shippable stand-in for osu!'s Torus,
-see `static/VENDOR.md`) carries prose and display; **JetBrains Mono** carries
-every number, table head and bar key, because columns have to line up. The type
-scale is six named steps (`--t-label` … `--t-h1`); a new block picks one instead
-of inventing another `0.84rem`.
+One deviation: a leaving panel fades over its whole 200 ms slide. Lazer's 150 ms
+OutQuint fade is nearly over in two frames, which in a list this short is a pop.
 
-Structural rules, all of which the dashboard follows:
+The card never changes height: the details share one grid cell, and the list
+reserves its tallest state (`--ss-g`, `--ss-n`). The cover's blur is drawn once
+into a small bitmap (`.baked`), because Firefox recomputes a live `filter: blur`
+on every frame of the fade. Without canvas filters the CSS blur stays.
 
-- **A section is a rule and air.** `.panel` has no background, no radius and no
-  border except a 1px top rule. Cards are reserved for things you can pick — a
-  map, a recommendation.
-- **An image earns its place.** The dashboard opens on the cover of the map you
-  played last (`dashboard.hero()`, `/api/cover/<md5>?size=hero`), sharp on the
-  right, with the 30-day figures on ink on the left. Recommendation cards carry
-  their map's cover; recent plays carry a 44px thumb. The covers saturate and
-  scale 5 % on hover, which is the only hover transition in the app.
-- **One motion.** The accuracy line draws itself once, `pathLength="100"` and a
-  CSS `stroke-dashoffset` animation, no JavaScript. Everything else is static.
-  `prefers-reduced-motion` removes it.
-- **No ALL-CAPS chrome.** Section headings, rail titles, table heads and form
-  labels are sentence case. `text-transform: uppercase` appears nowhere.
+The script knows nothing about picks: any list with a `[data-ss="<query param>"]`
+root and the `data-ss-*` hooks listed above `initSongSelect` gets the same
+behaviour.
+
+**Home** leads with the last session. When the session and goal widgets sit next
+to each other in the layout they share a row (`.duo`); otherwise each takes the
+full width. The session widget draws one bar per play (height from accuracy,
+red at a miss rate of 50 % or more), linking to the run.
+
+Rules that stay:
+
+- **An image earns its place.** Covers come from `/api/cover/<md5>`; the home
+  header uses the map you played last (`dashboard.hero()`).
+- **Two motions.** The accuracy line draws itself once, and song select moves to
+  the new selection; `prefers-reduced-motion` removes both and the cover hover
+  scale, leaving song select a 150 ms fade.
+- **No ALL-CAPS chrome.** `text-transform: uppercase` appears nowhere.
 - **The chart colour is the verdict.** A week's dot is cyan at or above your own
-  median and amber below it; the median is drawn as a dashed line. The legend
-  states the rule rather than a gradient.
+  median and amber below it.
 
 `/api/cover/<md5>` resolves through `library_beatmaps` when `beatmaps` has no
 row: a recommendation is usually a map you have never played, and the played
@@ -370,8 +442,8 @@ of two columns is how six cards became six 60 px slivers.
   screen" opens without browser chrome. No service worker: the data is a local
   server, and a cached shell would only lie about it.
 - **Fonts and icons are shippable.** Torus is licensed for osu! only
-  (`osu-resources/.../Fonts/Torus/LICENCE`), so the look uses Poppins (OFL,
-  self-hosted woff2) and text mod pills. No osu! logo; the footer says who this
+  (`osu-resources/.../Fonts/Torus/LICENCE`), so the look uses Outfit, Michroma and
+  JetBrains Mono (OFL, self-hosted woff2) and text mod pills. No osu! logo; the footer says who this
   is not affiliated with.
 
 ## Binding and auth

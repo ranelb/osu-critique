@@ -9,12 +9,12 @@
    not served by the machine running the game; Firefox-based browsers need
    `network.protocol-handler.external.osu = true` to delegate it. #}
 
-{% macro open_in_osu(md5, next_url='/', label='open in osu!') -%}
+{% macro open_in_osu(md5, next_url='/', label='open in osu!', cls='') -%}
 <form method="post" action="/open" class="inline osu-form"
       hx-post="/open" hx-target="find .open-msg" hx-swap="innerHTML">
   <input type="hidden" name="md5" value="{{ md5 }}">
   <input type="hidden" name="next" value="{{ next_url }}">
-  <button class="osu-open" title="opens this map in osu!lazer on this machine">▶ {{ label }}</button>
+  <button class="osu-open{{ ' ' ~ cls if cls }}" title="opens this map in osu!lazer on this machine"><span>▶ {{ label }}</span></button>
   <span class="open-msg" role="status" aria-live="polite"></span>
 </form>
 {%- endmacro %}
@@ -22,12 +22,12 @@
 {% macro osu_open(beatmap_id, set_id=None, label='open in osu!') -%}
 {%- if beatmap_id -%}
 <a class="osu-open" href="osu://b/{{ beatmap_id }}"
-   title="opens this difficulty in osu!lazer (osu://b/{{ beatmap_id }})">▶ {{ label }}</a>
+   title="opens this difficulty in osu!lazer (osu://b/{{ beatmap_id }})"><span>▶ {{ label }}</span></a>
 {%- elif set_id -%}
 <a class="osu-open" href="osu://s/{{ set_id }}"
-   title="this difficulty has no online id; opens the beatmapset instead (osu://s/{{ set_id }})">▶ open set in osu!</a>
+   title="this difficulty has no online id; opens the beatmapset instead (osu://s/{{ set_id }})"><span>▶ open set in osu!</span></a>
 {%- else -%}
 <span class="osu-open off"
-      title="this map has no online id in its .osu, so osu! cannot be pointed at it">▶ no online id</span>
+      title="this map has no online id in its .osu, so osu! cannot be pointed at it"><span>▶ no online id</span></span>
 {%- endif -%}
 {%- endmacro %}

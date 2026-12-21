@@ -204,6 +204,62 @@ def star(value) -> str:
     return "—" if value is None else f"{value:.1f}★"
 
 
+#: lazer's ``OsuColour.STAR_DIFFICULTY_SPECTRUM``: (stars, colour) stops,
+#: interpolated linearly in sRGB. Below 0.1 is the grey of an unrated map.
+STAR_SPECTRUM = ((0.1, "#aaaaaa"), (0.1, "#4290fb"), (1.25, "#4fc0ff"),
+                 (2.0, "#4fffd5"), (2.5, "#7cff4f"), (3.3, "#f6f05c"),
+                 (4.2, "#ff8068"), (4.9, "#ff4e6f"), (5.8, "#c645b8"),
+                 (6.7, "#6563de"), (7.7, "#18158e"), (9.0, "#000000"))
+
+
+def star_colour(value) -> str:
+    """The star-rating colour lazer paints a difficulty with, as ``#rrggbb``.
+
+    Computed here so the page needs no script for it; ``None`` is the unrated
+    grey."""
+    if value is None:
+        return STAR_SPECTRUM[0][1]
+    v = float(value)
+    if v <= STAR_SPECTRUM[0][0]:
+        return STAR_SPECTRUM[0][1]
+    for (a, ca), (b, cb) in zip(STAR_SPECTRUM, STAR_SPECTRUM[1:]):
+        if v <= b:
+            t = 1.0 if b == a else (v - a) / (b - a)
+            x = [int(ca[i:i + 2], 16) for i in (1, 3, 5)]
+            y = [int(cb[i:i + 2], 16) for i in (1, 3, 5)]
+            return "#" + "".join(f"{round(p + (q - p) * t):02x}" for p, q in zip(x, y))
+    return STAR_SPECTRUM[-1][1]
+
+
+def star_ink(value) -> str:
+    """Text colour on a ``star_colour`` pill: black, white from 6.2★ up.
+
+    Lazer goes orange at 6.5★, which is under 4.5:1 on the lighter purples;
+    white from this point keeps WCAG AA over the whole spectrum."""
+    return "#fff" if value is not None and float(value) >= 6.2 else "#000"
+
+
+#: lazer gives each overlay its own hue (``OverlayColourScheme``); a section
+#: of this site does the same. The first matching prefix wins.
+SECTION_HUES = (
+    ("/feed", 255),                       # sessions: purple
+    ("/maps", 200), ("/map/", 200), ("/run/", 200),   # maps and runs: blue
+    ("/tags", 125), ("/tag/", 125), ("/collections", 125),
+    ("/blacklist", 125), ("/queue", 125),             # library: green
+    ("/ask", 45),                         # ask: orange
+    ("/learn", 160),                      # learn: aqua
+    ("/settings", 320),                   # settings: plum
+)
+HOME_HUE = 333                            # home: pink
+
+
+def section_hue(path: str) -> int:
+    for prefix, hue in SECTION_HUES:
+        if path.startswith(prefix):
+            return hue
+    return HOME_HUE
+
+
 def when(value) -> str:
     """An app-own stamp (``created`` …): naive is local already, an offset is
     converted. For ``played_at`` (naive UTC) use ``played``."""
@@ -306,7 +362,8 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
     templates.env.filters.update(pct=pct, num=num, star=star, ordinal=ordinal, when=when, played=played, ago=ago,
                                  clock=clock, mmss=mmss, ts=ts,
                                  fmt_t=annotations.fmt_time, md=markdown.render,
-                                 label=labels.name, label_anchor=labels.anchor)
+                                 label=labels.name, label_anchor=labels.anchor,
+                                 star_colour=star_colour, star_ink=star_ink)
     # Static assets are busted by their own fingerprint, not the release number:
     # editing style.css and reloading used to show the old file, which reads as
     # a CSS bug. Two runs of the same build with an edited file now differ.
@@ -326,6 +383,7 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
         asset_v=asset_v,
         table_limit=TABLE_LIMIT,
         brand="osu-critique",
+        section_hue=section_hue,
     )
     app.state.templates = templates
 
@@ -338,13 +396,14 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request, open: str | None = None, slop: str | None = None,
-             hidden: str | None = None, queued: str | None = None):
+             hidden: str | None = None, queued: str | None = None,
+             pick: str | None = None):
         with index.readonly(out) as conn:
             if conn is None:
                 return render("empty.html", request)
             settings = dashboard.load()
             slop = slop if slop in recommend.SLOP_FILTERS else None
-            page = dashboard.build(conn, out, settings, slop=slop)
+            page = dashboard.build(conn, out, settings, slop=slop, pick=pick)
             page["slop_filter"] = slop
             page["toc"] = dashboard.toc(page)
             page["blacklist"] = blacklist.load(out)
@@ -677,6 +736,7 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
             "buckets": form.getlist("bucket"),
             "goal_plays": form.get("goal_plays", current["goal_plays"]),
             "goal_focus": form.get("goal_focus", current["goal_focus"]),
+            "blur": "blur" in form,
             "widgets": widgets,
         }
         dashboard.save(raw)
