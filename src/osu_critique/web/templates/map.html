@@ -238,7 +238,7 @@
   {# rises when a run is picked while the results panel is scrolled away #}
   <div class="r-dock" inert>
     <span>attempt <b data-dock-no>{{ picked.no }}</b></span>
-    <span class="rank rk-{{ picked.grade.key or 'none' }}{{ ' silver' if picked.grade.silver }}" data-dock-rank>{{ picked.grade.letter }}</span>
+    <span class="rank rk-{{ picked.grade.key or 'none' }}{{ ' silver' if picked.grade.silver }}{{ ' est' if picked.grade.est }}" data-dock-rank>{{ picked.grade.letter }}</span>
     <span><b><span data-roll="acc" data-digits="2">{{ '%.2f' | format((picked.accuracy or 0) * 100) }}</span>%</b></span>
     <span class="j-miss"><span data-roll="miss">{{ picked.miss }}</span> miss</span>
     <a class="shb" href="#result" data-dock-top><span>details ↑</span></a>

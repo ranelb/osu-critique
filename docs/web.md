@@ -23,7 +23,7 @@ skip), then serves until interrupted.
 | `/settings` | dashboard layout (player, stretch, card count, buckets, widget order/windows, the play-next blur), the blacklist manager, and read-only resolved paths. See [Settings](#settings). |
 | `POST /blacklist`, `POST /blacklist/remove` | the × on a card and the manager: add/remove a difficulty or a whole beatmapset. Canonical in `out/blacklist.json` (see [recommend.md](recommend.md)). |
 | `/map/<beatmap_md5>` | one map: header with the set's difficulties, the selected attempt as a results panel, what to do here, progress, attempts (sortable in place), patterns across attempts, notes. `?tab=` and `?run=` pick the tab and the attempt. Installed maps you never played have a page too, from the library scan. See [The map page](#the-map-page). |
-| `/run/<run_id>` | the trust banner **first**, then accuracy/UR/counts/combo/hit-error/aim cards, a hit-error-over-time chart, and then five folds: "where it went wrong", the objects worth looking at, the deterministic report as **cards with tables** (see below), the stored LLM critique (read-only, with a link into the tab), and the notes. A left rail jumps between them. |
+| `/run/<run_id>` | one play as a results screen: trust warning first when there is one, accuracy ring, rank, counts, the change against your best, the other attempts as cards, what went wrong and what to try, hit error over the map. The misses, the stored answer, the full report and the notes are tabs (`?tab=`). See [The run page](#the-run-page). |
 | `/api/objects/<run_id>` | the per-object JSON, verbatim as `analyze` wrote it. |
 | `/api/map/<md5>`, `/api/runs` | the same data the pages render, for anything that wants JSON. |
 | `/api/cover/<md5>?size=card\|hero` | the cached cover, fetched once from `assets.ppy.sh`. |
@@ -170,8 +170,13 @@ lead sentence, the map's facts and the set's difficulties.
   best run is shown first. A table row, a chart dot or arrow up/down picks
   another; "open run" is the link that leaves the page. While the panel is
   scrolled away, a picked run is repeated in a bar at the bottom (`.r-dock`).
-- **The rank** uses lazer's cutoffs on the classic accuracy the site shows, so a
-  play near a cutoff can read one grade lower than in the game.
+- **The rank** is the game's own when the sidecar has `score_meta.rank`
+  (`mapview.grade`), and lazer's accuracy is then computed from the same block
+  (`mapview.lazer_accuracy`) and marked by a notch on the ring. Without the
+  block, lazer's cutoffs are applied to the classic accuracy, which can land one
+  grade low; that letter is outlined and labelled as an estimate. The big number
+  is the classic accuracy in both cases. Older runs get the real rank only by
+  analysing the replay again.
 - **What to do here** is the first rule in `mapview.lead` that applies: never
   played, no completed run, misses in one place, the same pattern every run, one
   run, almost no misses, nothing stands out. `hot_section` names a place only
@@ -200,6 +205,61 @@ reduced motion leaves short fades). Sources in ppy/osu `2684b57`, `osu.Game/`:
 
 One deviation: the ring starts at the value it shows instead of zero, and there
 is no 450 ms wait, because picking runs here is comparing and not a reveal.
+
+### The run page
+
+`data.run_page` is the data; `web/runview.py` adds what only the page draws: the
+rank (shared with the map page), the comparison, the attempt strip and the lead.
+
+- **Results panel** (`partials/run_result.html`), overview only. The big number
+  is the classic accuracy, the notch on the ring is lazer's when the sidecar can
+  give it, and the rank follows the same rule as [the map page](#the-map-page).
+  The right-hand side compares with your best other completed run on the map with
+  the same mods; failed, Relax and Autopilot runs are not compared, and it says so.
+- **What went wrong** is the first rule in `runview.lead` that applies. It leads
+  with one sentence and one thing to try; the rule, the numbers behind it and
+  what it leaves out sit under "how this is worked out". An untrusted run says
+  that its places are approximate instead of naming one.
+- **A failed run** has two scopes. The counts and the accuracy come from the game
+  and cover the part played. The analysis judges the whole map, so the pattern
+  table, the chart and the report count the objects never reached as misses.
+  `data._played` is the game's count of judged objects; `unreached` is
+  `n_objects` minus that. The page says the number at each of those places. The
+  overview names no worst pattern (the report tab keeps the report's own line,
+  under a warning), and the misses tab leaves those objects out. The boundary is
+  by object index and can be off by a few objects right at the fail.
+- **The miss count** on the tab, the link and the playfield is every miss in the
+  per-object file. The sidecar's `autopsy.misses.rows` stops at 25, furthest
+  first; only the near-miss boards need it, and they say when it is cut.
+- **Attempt strip** (`partials/run_strip.html`): every attempt on the map,
+  oldest first, on every tab. Each card is a plain link that keeps `?tab=`, so it
+  works without JavaScript. Left/right arrows move along it.
+- **Tabs** (`runview.TABS`) replaced the rail and most folds: overview, misses
+  (near-miss boards, playfield, clean stretches, the object table), answer,
+  report, notes. Old addresses such as `#annotations` open the tab that holds the
+  block.
+- **Notes save and delete in place** (htmx, `#note-list` plus out-of-band
+  counts). Without JavaScript the form posts and lands back on `?tab=notes`.
+
+**Switching attempts in place.** `app.js: initRun` fetches the other run's page,
+the same HTML a fresh load gets, and swaps the `[data-live]` blocks. There is no
+second rendering path and no extra API: a block that needs to follow the attempt
+only needs a unique `data-live` name. The address follows with `replaceState`, so
+back leaves the page instead of replaying every pick. Fetched pages are kept for
+the visit and dropped when a note changes. A failed fetch falls back to following
+the link. A note being written survives the switch.
+
+Motion, same source pin and rules as the map page; rapid picks retarget from what
+is drawn, leaving blocks are inert, and reduced motion leaves short fades:
+
+| what | motion | source (`Screens/Ranking/` unless noted) |
+|---|---|---|
+| picked card grows, others make room | 200 ms OutQuint | `ScorePanel.cs:61` |
+| old blocks leave | fade 150 ms | `Statistics/StatisticsPanel.cs:98` |
+| new blocks arrive | fade 250 ms OutQuint | `Statistics/StatisticsPanel.cs:201` |
+| hit-error dots | 300 ms OutQuint | `Statistics/HitEventTimingDistributionGraph.cs:352` |
+| blocks changing height | 400 ms OutQuint | `Screens/Select/Panel.cs:34` |
+| ring, accuracy, counts, rank, tabs | as on the map page | |
 
 ### The widgets
 
@@ -328,10 +388,10 @@ tooltip behind.
 
 ## The rail
 
-The run, feed and ask pages carry a left rail (`partials/rail.html`): one
+The feed and ask pages carry a left rail (`partials/rail.html`): one
 anchor per block, built from a `toc` list the route puts in the context, so it
 cannot drift from the markup. Entries carry a count when the block holds a
-countable thing — objects, sections, notes, attempts — and no count when a count
+countable thing and no count when a count
 would only restate the cards at the top.
 
 Sticky above 880 px — 172 px wide, narrowing to 142 px under 1160 px — and a
@@ -359,14 +419,14 @@ under the title. A peek states what is inside (the rule, the count, the model an
 when) and never a value that the cards already show — "37 of 153 objects: every
 miss and every non-300, in map order", not "37 objects, worst first".
 
-The deterministic report's fold carries **copy** and **text**. The text is
+The run page's report tab carries **copy** and **text**. The text is
 inlined in the page as `<script type="application/json" id="report-text">` — the
 same `report_sections.to_text` the CLI prints — so copying needs no fetch and
 happens inside the click gesture. That matters: `execCommand("copy")` after an
 `await fetch(...)` has lost the user activation and silently fails, which is
 exactly how the first version broke on the LAN address. `navigator.clipboard`
 also needs a secure context, so plain http falls back to a hidden textarea and
-`execCommand`; if even that fails, the text is dropped into the fold and opened.
+`execCommand`; if even that fails, the text is dropped into the page and opened.
 
 `text` is a plain link to `/run/<id>/report.txt`: no JavaScript, no clipboard,
 always works. Copy is the convenience, not the only access.
@@ -423,10 +483,9 @@ of two columns is how six cards became six 60 px slivers.
   same selection with a different question is a different artifact. The page
   keeps the summarise-then-ask order: set the question, read the exact text that
   will be sent, then generate.
-- **The answer sits above the numbers.** On the run page and on the tab, the LLM
-  critique comes before the deterministic report: the answer is what you read
-  first, the tables are what you check it against. The rail follows the same
-  order.
+- **The answer sits above the numbers.** On the ask page the answer comes before
+  the text it read, and on the run page the answer tab comes before the report
+  tab: the tables are what you check it against.
 - **Replay rows carry a dimmed cover.** `/api/cover/<md5>?size=card` as a CSS
   background plus a gradient, so a row is recognisable at a glance without
   changing its height; `loading` is irrelevant for a background, and the images

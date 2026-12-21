@@ -1,8 +1,9 @@
 """The map page (web/mapview.py): what it says, and what it keeps.
 
 Invariants:
-- the rank follows lazer's rule: accuracy cutoffs, a miss caps it at A, HD/FL
-  make it silver, a fail is F;
+- the rank is the game's own when the replay carries it, else an estimate that
+  says so, by lazer's rule: accuracy cutoffs, a miss caps it at A, HD/FL make it
+  silver, a fail is F;
 - a section is named only when misses really pile up, in more than one play;
 - the lead sentence always fits the state (never played, failed only, Relax
   only, one run, many);
@@ -38,11 +39,13 @@ def rid(i):
 
 
 def write(out, i, acc, *, beatmap=MAP, mods="NM", failed=False, relax=False,
-          miss=5, misses=None, **kw):
+          miss=5, misses=None, score_meta=None, **kw):
     doc = tw.metrics(f"m{i}", rid(i), beatmap, acc, f"2026-09-{i:02d}T10:00:00",
                      mod_string=mods, misses=misses,
                      counts={"300": 80, "100": 10, "50": 1, "miss": miss}, **kw)
     doc["failed_play"] = failed
+    if score_meta:
+        doc["score_meta"] = score_meta
     if relax:
         doc["mods"]["RX"] = True
         doc["aim_mode"]["is_relax"] = True
@@ -97,6 +100,57 @@ def shown_tabs(html):
 def test_grade_follows_lazers_rule(acc, miss, mods, failed, want):
     g = mapview.grade({"accuracy": acc, "miss": miss, "mod_string": mods, "failed": failed})
     assert (g["key"], g["silver"]) == want
+
+
+def score_block(rank, **got):
+    """lazer's score info for a map of 90 circles and 10 sliders with a tick each"""
+    top = {"great": 100, "slider_tail_hit": 10, "large_tick_hit": 10}
+    return {"rank": rank, "statistics": {**top, **got}, "maximum_statistics": top}
+
+
+@pytest.mark.parametrize("rank,want", [
+    ("XH", ("SS", True)), ("X", ("SS", False)), ("SH", ("S", True)), ("S", ("S", False)),
+    ("A", ("A", False)), ("D", ("D", False)),
+])
+def test_the_games_own_rank_wins_over_the_estimate(rank, want):
+    g = mapview.grade({"accuracy": 0.85, "miss": 3}, {"score_meta": score_block(rank)})
+    assert (g["key"], g["silver"]) == want and not g["est"]
+
+
+def test_a_failed_run_is_f_whatever_the_block_says():
+    g = mapview.grade({"accuracy": 0.99, "failed": True}, {"score_meta": score_block("S")})
+    assert (g["key"], g["est"]) == ("F", False)
+
+
+def test_lazers_accuracy_weighs_ticks_and_ends():
+    # 100 objects, 10 tails, 10 ticks: 30000 + 1500 + 300
+    meta = score_block("A", great=94, ok=5, miss=1, slider_tail_hit=8, large_tick_hit=9,
+                       small_bonus=40, ignore_hit=3)
+    assert mapview.lazer_accuracy(meta) == pytest.approx((28200 + 500 + 1200 + 270) / 31800)
+    assert mapview.lazer_accuracy(score_block("X")) == 1.0
+
+
+@pytest.mark.parametrize("meta", [
+    None, {}, {"rank": None}, {"rank": "?"}, {"statistics": None, "maximum_statistics": None},
+    {"statistics": {"great": 1}},
+])
+def test_without_the_block_the_rank_is_an_estimate(meta):
+    g = mapview.grade({"accuracy": 0.92, "miss": 1}, {"score_meta": meta})
+    assert (g["key"], g["est"], g["lazer"]) == ("A", True, None)
+
+
+def test_the_page_says_which_accuracy_and_whose_rank(out):
+    write(out, 1, 0.93, miss=2)
+    write(out, 2, 0.94, miss=0, score_meta=score_block("S", ok=2, great=98))
+    html = page_of(out, query=f"?run={rid(2)}&tab=attempts")
+    assert "classic accuracy" in panel(html, "result")
+    assert "lazer 98.74% · rank from the game" in text(html)
+    assert "rank estimated from it" in text(html)
+    assert 'class="rank rk-A est"' in html and 'class="rank rk-S"' in html
+    assert "An outlined rank is estimated" in html
+    # sorting answers with the same table
+    client = TestClient(create_app(outdir=out, index_on_boot=False))
+    assert 'class="rank rk-S"' in client.get(f"/map/{MAP}/attempts").text
 
 
 # ------------------------------------------------------------ miss section --

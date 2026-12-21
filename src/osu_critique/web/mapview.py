@@ -1,9 +1,10 @@
 """What the map page draws on top of ``data.map_page``.
 
-Counting and wording only, no new metric: the grade and the per-attempt
-comparison come from the recorded counts, the miss section from the miss rows
-every metrics file already stores, the map facts from the library scan. The
-JSON API (``/api/map``) stays the plain ``data.map_page``.
+Counting and wording only, no new metric: the grade is the game's own where the
+replay carries it, the per-attempt comparison comes from the recorded counts,
+the miss section from the miss rows every metrics file already stores, the map
+facts from the library scan. The JSON API (``/api/map``) stays the plain
+``data.map_page``.
 """
 from __future__ import annotations
 
@@ -21,26 +22,56 @@ TABS = ("overview", "attempts", "patterns", "notes")
 CUTOFFS = ((1.0, "SS"), (0.95, "S"), (0.9, "A"), (0.8, "B"), (0.7, "C"))
 
 
-def grade(run: dict) -> dict:
-    """The rank lazer's rule gives this play: ``{"key", "letter", "silver"}``.
+#: lazer's rank names -> (letter, silver); X is SS, the H is HD or FL
+GAME_RANK = {"XH": ("SS", True), "X": ("SS", False), "SH": ("S", True), "S": ("S", False),
+             **{k: (k, False) for k in "ABCDF"}}
 
-    The cutoffs are applied to the classic accuracy the site shows, and one
-    miss caps the rank at A (``OsuScoreProcessor.RankFromScore``). Lazer's own
-    accuracy also counts slider parts, so a play near a cutoff can read one
-    grade apart in the game. S and SS are silver with HD or FL.
+#: what a hit is worth in lazer's accuracy (``ScoreProcessor.GetBaseScoreForResult``);
+#: bonus spins and ``ignore_*`` count on neither side
+WORTH = {"great": 300, "ok": 100, "meh": 50, "miss": 0, "slider_tail_hit": 150,
+         "large_tick_hit": 30, "small_tick_hit": 10}
+
+
+def lazer_accuracy(meta: dict | None) -> float | None:
+    """The accuracy on lazer's results screen, slider ticks and ends included.
+
+    From the statistics the game itself wrote into the replay, over the most
+    the map allows. None for a replay without them (stable, or digested before
+    the score block was read)."""
+    got = (meta or {}).get("statistics") or {}
+    top = (meta or {}).get("maximum_statistics") or {}
+    total = sum(w * (top.get(k) or 0) for k, w in WORTH.items())
+    if not total or not got:
+        return None
+    return sum(w * (got.get(k) or 0) for k, w in WORTH.items()) / total
+
+
+def grade(run: dict, doc: dict | None = None) -> dict:
+    """The rank of a play: ``{"key", "letter", "silver", "est", "lazer"}``.
+
+    ``doc`` is the run's metrics. When the replay carried lazer's score block,
+    the letter is the game's own and ``lazer`` its accuracy. Otherwise ``est``
+    is true and lazer's rule (cutoffs, one miss caps it at A, silver with HD
+    or FL: ``OsuScoreProcessor.RankFromScore``) is applied to the classic
+    accuracy the site shows, which can land one grade lower than the game.
     """
+    meta = (doc or {}).get("score_meta") or {}
     acc = run.get("accuracy")
+    est, lazer = False, lazer_accuracy(meta)
+    mods = mod_list(run.get("mod_string"))
     if run.get("failed"):
-        key = "F"
+        key, silver = "F", False
+    elif meta.get("rank") in GAME_RANK:
+        key, silver = GAME_RANK[meta["rank"]]
     elif acc is None:
-        key = None
+        key, silver = None, False
     else:
+        est = True
         key = next((k for cut, k in CUTOFFS if acc >= cut), "D")
         if key in ("S", "SS") and run.get("miss"):
             key = "A"
-    mods = mod_list(run.get("mod_string"))
-    return {"key": key, "letter": key or "–",
-            "silver": key in ("S", "SS") and bool({"HD", "FL"} & set(mods))}
+        silver = key in ("S", "SS") and bool({"HD", "FL"} & set(mods))
+    return {"key": key, "letter": key or "–", "silver": silver, "est": est, "lazer": lazer}
 
 
 #: lazer's mod types, for the pill colour (``OsuColour.ForModType``)
@@ -273,13 +304,20 @@ def _compare(run: dict, first: dict, sections: dict) -> list[dict]:
 
 
 def decorate(page: dict) -> dict:
-    """Per-attempt drawing data: number in play order, grade, counts, mods."""
+    """Per-attempt drawing data: number in play order, grade, counts, mods.
+
+    Reads each attempt's metrics for the game's rank; ``page["docs"]`` keeps
+    them for ``build``."""
+    from .data import _metrics_at
+
+    docs = page["docs"] = {a["run_id"]: _metrics_at(a.get("json_path"))
+                           for a in page["attempts"]}
     order = sorted(page["attempts"], key=lambda a: (a.get("played_at") or "",
                                                     a.get("run_id") or ""))
     best = page["best"]
     for i, a in enumerate(order, start=1):
         a["no"] = i
-        a["grade"] = grade(a)
+        a["grade"] = grade(a, docs[a["run_id"]])
         a["counts"] = _counts(a)
         a["mods"] = [{"name": m, "kind": MOD_KIND.get(m, "none")}
                      for m in mod_list(a.get("mod_string"))]
@@ -289,14 +327,12 @@ def decorate(page: dict) -> dict:
 
 def build(conn, page: dict, run: str | None = None, tab: str | None = None) -> dict:
     """``data.map_page``'s dict plus everything only the page draws."""
-    from .data import _metrics_at
-
     decorate(page)
     attempts = page["attempts"]
     normal = sorted((a for a in attempts if a.get("accuracy") is not None
                      and not a.get("is_relax") and not a.get("failed")),
                     key=lambda a: a["no"])
-    docs = {a["run_id"]: _metrics_at(a["json_path"]) for a in normal}
+    docs = page["docs"]
     # an edited map moves the objects, and a run the judge cannot follow
     # misplaces its misses: neither says where on this map you miss
     placed = {a["run_id"]: docs[a["run_id"]] for a in normal

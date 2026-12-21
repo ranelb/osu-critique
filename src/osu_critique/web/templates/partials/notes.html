@@ -1,4 +1,4 @@
-{# ``live``: delete swaps the list in place (the map page) instead of reloading #}
+{# ``live``: delete swaps the list in place (map and run page) instead of reloading #}
 {% macro note_list(notes, empty="", next_url=None, live=False) %}
 {% if notes %}
 <ul class="notes">
@@ -10,7 +10,7 @@
     <span class="note-meta">{{ n.created_at | when }}</span>
     <form method="post" action="/annotations/{{ n.note_id }}/delete" class="inline"{% if live %}
           hx-post="/annotations/{{ n.note_id }}/delete" hx-target="#note-list" hx-select="#note-list"
-          hx-select-oob="#notes-short,#count-notes" hx-swap="outerHTML"{% endif %}>
+          hx-select-oob="#notes-short,#count-notes,#notes-n" hx-swap="outerHTML"{% endif %}>
       <input type="hidden" name="next" value="{{ next_url or request.url.path }}">
       <button class="link danger" type="submit" title="delete this note">delete</button>
     </form>

@@ -1,0 +1,27 @@
+{#- This run as lazer's results panel lying on its side, the same parts as the
+    map page's. Text is `data-live`, numbers roll. -#}
+{% set p = me %}
+{% set acc = p.accuracy if p.accuracy is not none else 0 %}
+{% include "partials/result_rings.html" %}
+<div class="r-main">
+  <p class="r-acc-n"><span data-roll="acc" data-digits="2">{{ '%.2f' | format(acc * 100) if p.accuracy is not none else '–' }}</span><small>%</small></p>
+  <p class="r-kind">classic accuracy</p>
+  <div class="r-text" data-live="r-text" role="status">
+    {{ acc_source(p.grade) }}
+    <p class="r-cap">{% if attempts | length > 1 %}{{ 'your best attempt' if p.is_best else 'attempt ' ~ p.no }} of {{ attempts | length }}{% else %}only attempt{% endif %} · {{ p.when }}</p>
+    <p class="r-mods">{{ mod_pills(p.mods) }}{% if p.pp %}<span>{{ p.pp | num(0) }} pp</span>{% endif %}
+      {% if p.failed %}<span class="bad">failed play</span>{% endif %}
+      {% if p.is_relax %}<span>{{ 'Autopilot' if 'AP' in (run.mod_string or '') else 'Relax' }}, not ranked with the rest</span>{% endif %}
+      {% if p.full_combo %}<span class="good">full combo</span>{% endif %}
+      {% if not trust %}<span class="bad" title="the judgement here differs from the game's own counts">counts differ</span>{% endif %}</p>
+  </div>
+</div>
+{% include "partials/result_stats.html" %}
+<div class="r-delta" data-live="r-delta">
+  <h3>{{ versus.title }}</h3>
+  {% if versus.rows %}
+  <div class="vs">{% for r in versus.rows %}<span>{{ r.label }}</span><b>{{ r.a }} → {{ r.b }}</b><i class="{{ r.tone }}">{{ r.text }}</i>{% endfor %}</div>
+  {% else %}
+  <p class="r-note">{{ versus.note }}</p>
+  {% endif %}
+</div>

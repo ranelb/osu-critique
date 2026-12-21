@@ -51,10 +51,21 @@ def test_coordinates_are_clamped_to_the_playfield():
     assert node["x"] == 0 and node["y"] == 384
 
 
-def test_heat_is_every_miss_with_a_position():
-    built = boards.build(metrics([miss(2, 0.4), miss(9, 0.6)]), objects())
-    assert len(built["heat"]) == 2
-    assert {"x", "y", "closest_r"} <= set(built["heat"][0])
+def missing(objs, *at):
+    return [dict(o, result="miss") if o["i"] in at else o for o in objs]
+
+
+def test_heat_is_every_missed_object_not_only_the_detailed_ones():
+    built = boards.build(metrics([miss(2, 0.4), miss(9, 0.6)]), missing(objects(), 2, 5, 9))
+    assert [p["closest_r"] for p in built["heat"]] == [0.4, None, 0.6]
+    assert built["detailed"] == 2
+
+
+def test_objects_a_failed_run_never_reached_are_left_out():
+    built = boards.build(metrics([miss(2, 0.4), miss(9, 0.1)]), missing(objects(), 2, 8, 9),
+                         played=8)
+    assert [b["i"] for b in built["misses"]] == [2]
+    assert (len(built["heat"]), built["detailed"]) == (1, 1)
 
 
 def test_clean_streams_win_when_there_are_enough_notes():

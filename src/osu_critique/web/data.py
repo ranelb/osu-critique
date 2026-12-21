@@ -314,6 +314,17 @@ def _target(report_sections: list) -> dict | None:
 INTERESTING = ("miss", "100", "50")
 
 
+def _played(run: dict, metrics: dict) -> int | None:
+    """How many objects a failed run got to, by the game's own counts. None for
+    a completed run, and when the sidecar cannot tell."""
+    counts = [v for v in (metrics.get("counts_recorded") or {}).values()
+              if isinstance(v, (int, float))]
+    total = metrics.get("n_objects")
+    if not run.get("failed") or not counts or not isinstance(total, int):
+        return None
+    return int(sum(counts)) if 0 < sum(counts) < total else None
+
+
 def run_page(conn, run_id: str) -> dict | None:
     row = get_run(conn, run_id)
     if row is None:
@@ -321,7 +332,10 @@ def run_page(conn, run_id: str) -> dict | None:
     run = _decorate_run(_row_dict(row))
     metrics = _metrics_at(run["json_path"]) or {}
     objects = _objects(run)
-    interesting = [o for o in objects if o.get("result") in INTERESTING]
+    played = _played(run, metrics)
+    interesting = [o for o in objects if o.get("result") in INTERESTING
+                   and not (o["result"] == "miss" and played is not None
+                            and (o.get("i") or 0) >= played)]
     report_sections = []
     if metrics:
         try:
@@ -330,18 +344,21 @@ def run_page(conn, run_id: str) -> dict | None:
             report_sections = build_sections(metrics)
         except Exception:
             report_sections = []
-    beatmap = _row_dict(get_beatmap(conn, run["beatmap_md5"])) if run["beatmap_md5"] else None
+    found = get_beatmap(conn, run["beatmap_md5"]) if run["beatmap_md5"] else None
+    beatmap = _row_dict(found) if found is not None else None
     title = _title(beatmap) if beatmap else None
     if title and beatmap.get("version"):
         title = f"{title} [{beatmap['version']}]"
     from .boards import build as build_boards
 
-    boards = (build_boards(metrics, objects) if objects else
+    boards = (build_boards(metrics, objects, played) if objects else
               {"playfield": {"w": 512.0, "h": 384.0}, "misses": [],
-               "heat": [], "good": []})
+               "heat": [], "detailed": 0, "good": []})
     duration = max((o.get("t") or 0) for o in objects) if objects else 0
     return {
         "run": run,
+        "played": played,
+        "unreached": metrics["n_objects"] - played if played is not None else None,
         "target": _target(report_sections),
         "metrics": metrics,
         "beatmap": beatmap,
@@ -366,8 +383,6 @@ def run_page(conn, run_id: str) -> dict | None:
     }
 
 
-#: One rail entry per block a reader might want to jump to. The counts are what
-#: the block holds, never a metric that is already on the cards above.
 def _ordinal(n: int) -> str:
     if 10 <= n % 100 <= 20:
         return f"{n}th"
@@ -402,27 +417,6 @@ def run_neighbours(conn, run: dict) -> dict:
             out["rank_label"] = ("best" if out["rank"] == 1
                                  else f"{_ordinal(out['rank'])} best")
     return out
-
-
-def run_toc(page: dict) -> list:
-    notes = page.get("notes") or {}
-    entries = [{"id": "stats", "label": "summary"}]
-    if page.get("target"):
-        entries.append({"id": "target", "label": "what to work on"})
-    entries.append({"id": "chart", "label": "hit error"})
-    if page.get("boards", {}).get("misses"):
-        entries.append({"id": "boards", "label": "near-misses",
-                        "count": len(page["boards"]["misses"])})
-    if page.get("objects_available"):
-        entries.append({"id": "objects", "label": "every note",
-                        "count": page.get("n_interesting") or 0})
-    entries.append({"id": "critique", "label": "ask a model"})
-    if page.get("n_report_sections"):
-        entries.append({"id": "report", "label": "full text report",
-                        "count": page["n_report_sections"]})
-    n_notes = len(notes.get("map") or []) + len(notes.get("run") or [])
-    entries.append({"id": "annotations", "label": "notes", "count": n_notes})
-    return entries
 
 
 def map_tabs(page: dict) -> list:

@@ -35,7 +35,7 @@ from .. import (__version__, annotations, answers, blacklist, coach,
                 collection_export, covers, critiques, dashboard, digest, filters,
                 index, labels, markdown, playqueue, recommend, scope, tags)
 from ..config import outdir as default_outdir
-from . import builder, collections_page, data, glossary, icons, mapview
+from . import builder, collections_page, data, glossary, icons, mapview, runview
 
 ROOT = Path(__file__).parent
 STATIC = ROOT / "static"
@@ -931,13 +931,14 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
         return render("partials/attempts.html", request, **mapview.decorate(page))
 
     @app.get("/run/{run_id}", response_class=HTMLResponse)
-    def run_page(request: Request, run_id: str):
+    def run_page(request: Request, run_id: str, tab: str = "", open: str = ""):
         with index.readonly(out) as conn:
             if conn is None:
                 return render("empty.html", request)
             page = data.run_page(conn, run_id)
             if page is not None:
                 page["nav"] = data.run_neighbours(conn, page["run"])
+                runview.build(conn, page, tab)
         if page is None:
             raise HTTPException(status_code=404, detail="no such run")
         page["notes"] = annotations.for_map(out, page["run"]["beatmap_md5"],
@@ -963,7 +964,8 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
                                 if built else None)
         page["llm_available"] = bool(_llm_key())
         page["llm_allowed"] = _llm_allowed(request)
-        page["toc"] = data.run_toc(page)
+        page["tabs"] = runview.tabs(page)
+        page["open_note"] = open if open in ("ok", "no-id", "error") else ""
         return render("run.html", request, **page)
 
     @app.get("/run/{run_id}/report.txt", response_class=PlainTextResponse)
@@ -1404,7 +1406,7 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
         annotations.add(out, run["beatmap_md5"], text, scope=scoped,
                         replay_md5=run["replay_md5"], t_map=t, tags=_tags(tag))
         _sync_notes()
-        return _redirect(f"/run/{run_id}")
+        return _redirect(f"/run/{run_id}?tab=notes")
 
     @app.post("/annotations/{note_id}/delete")
     def delete_note(note_id: str, next: str = Form("/")):

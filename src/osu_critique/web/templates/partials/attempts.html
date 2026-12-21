@@ -34,7 +34,7 @@
     <tr class="{{ 'untrusted' if not a.trust_ok }}">
       <td><a class="row{{ ' exp' if picked and a is sameas picked }}" href="/map/{{ md5 }}?run={{ a.run_id }}" data-ss-item="{{ a.run_id }}" data-ss-pick="{{ a.run_id }}"
              {% if picked and a is sameas picked %}aria-current="true"{% endif %} aria-label="show attempt {{ a.no }}, {{ a.accuracy | pct }}"
-             data-run="{{ {'no': a.no, 'acc': (a.accuracy or 0) * 100, '300': a.counts['300'], '100': a.counts['100'], '50': a.counts['50'], 'miss': a.miss, 'combo': a.max_combo, 'letter': a.grade.letter, 'cls': 'rk-' ~ (a.grade.key or 'none') ~ (' silver' if a.grade.silver else '')} | tojson | forceescape }}">{{ a.no }}</a></td>
+             data-run="{{ {'no': a.no, 'acc': (a.accuracy or 0) * 100, '300': a.counts['300'], '100': a.counts['100'], '50': a.counts['50'], 'miss': a.miss, 'combo': a.max_combo, 'letter': a.grade.letter, 'lz': (a.grade.lazer * 100) if a.grade.lazer is not none else none, 'est': a.grade.est, 'cls': 'rk-' ~ (a.grade.key or 'none') ~ (' silver' if a.grade.silver else '')} | tojson | forceescape }}">{{ a.no }}</a></td>
       <td>{{ rank_pill(a.grade) }}</td>
       <td class="num">{{ a.accuracy | pct }}</td>
       <td class="num hide-s">{{ a.max_combo }}x</td>
@@ -52,6 +52,7 @@
   </tbody>
 </table></div>
 {% if attempts | length > 10 %}<p class="more-rows"><a class="to-tab" href="/map/{{ md5 }}?tab=attempts" data-tab-go="attempts">all {{ attempts | length }} attempts →</a></p>{% endif %}
+{% if attempts | selectattr('grade.est') | list %}<p class="fineprint">An outlined rank is estimated from classic accuracy: that replay does not carry the game's own, which may be one grade higher.</p>{% endif %}
 {% else %}
 <p class="empty">No analysed attempts for this map yet.</p>
 {% endif %}
