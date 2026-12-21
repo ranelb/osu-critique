@@ -10,7 +10,7 @@ import json
 
 from .. import index, labels
 from ..metrics.profile import primary_target
-from . import mapview
+from . import boards, mapview
 from .mapview import _s
 
 TABS = ("overview", "misses", "answer", "report", "notes")
@@ -68,10 +68,17 @@ def _versus(run: dict, attempts: list[dict]) -> dict:
             "title": f"{'next best' if ahead else 'your best'} (attempt {ref['no']}) → this run"}
 
 
-def lead(run: dict, metrics: dict) -> dict:
+def _never_reached(n: int | None) -> str:
+    # a play only counts as failed when it stops at least three objects short
+    return f"the {n} objects you never reached" if n else "objects you never reached"
+
+
+def lead(run: dict, metrics: dict, unreached: int | None = None,
+         missed: list | None = None) -> dict:
     """What went wrong in this run and what to try: ``{"parts", "todo", "how"}``.
 
-    The first rule that applies wins, strongest evidence first."""
+    The first rule that applies wins, strongest evidence first. ``missed`` is
+    every missed object; without it only the 25 the sidecar keeps are seen."""
     counts = metrics.get("counts_recorded") or {}
     n_map = run.get("n_objects_map")
     misses = run.get("miss")
@@ -83,8 +90,9 @@ def lead(run: dict, metrics: dict) -> dict:
     if run.get("failed"):
         seen = sum(v for v in counts.values() if isinstance(v, (int, float)))
         at = (f" after {seen:.0f} of {_s(n_map, 'object')}" if seen and n_map else "")
-        return {"parts": [("This run failed", True), (f"{at}. Its numbers cover only the "
-                                                       "part you played.", False)],
+        return {"parts": [("This run failed", True), (
+            f"{at}. The counts above cover the part you played. The pattern table and the "
+            f"chart also count {_never_reached(unreached)} as misses.", False)],
                 "todo": "Reach the end once, with No Fail if you need it. A full run shows "
                         "which section costs you the most.", "how": None}
     if run.get("is_relax"):
@@ -115,7 +123,8 @@ def lead(run: dict, metrics: dict) -> dict:
                 "how": f"{trust.get('abs_delta_total')} of {trust.get('judged')} objects got "
                        "another result here than in the game."
                        if trust.get("judged") is not None else None}
-    hot = mapview.hot_section([metrics], n_map or metrics.get("n_objects"))
+    doc = {**metrics, "autopsy": {"misses": {"rows": missed}}} if missed else metrics
+    hot = mapview.hot_section([doc], n_map or metrics.get("n_objects"))
     if hot:
         where = f"{hot['start']}–{hot['end']}"
         return {"parts": [("Most of it went wrong in ", False), ("one place", True),
@@ -218,6 +227,12 @@ def build(conn, page: dict, tab: str | None = None) -> dict:
         a["roll"] = roll(a, deco["docs"][a["run_id"]])
     page["attempts"], page["me"] = attempts, me
     page["versus"] = _versus(me, attempts)
-    page["lead"] = lead(me, page["metrics"])
+    page["lead"] = lead(me, page["metrics"], page["unreached"], boards.missed(page["objects"]))
+    if me.get("failed") and page["target"]:
+        # the worst pattern would be whatever the end of the map is made of
+        who = _never_reached(page["unreached"])
+        page["target"] = {**page["target"], "note": {
+            "tone": "warn", "text": f"No pattern is named for a failed run: {who} count "
+                                    "as misses here."}}
     page["tab"] = tab if tab in TABS else "overview"
     return page

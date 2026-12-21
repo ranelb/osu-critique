@@ -314,6 +314,17 @@ def _target(report_sections: list) -> dict | None:
 INTERESTING = ("miss", "100", "50")
 
 
+def _played(run: dict, metrics: dict) -> int | None:
+    """How many objects a failed run got to, by the game's own counts. None for
+    a completed run, and when the sidecar cannot tell."""
+    counts = [v for v in (metrics.get("counts_recorded") or {}).values()
+              if isinstance(v, (int, float))]
+    total = metrics.get("n_objects")
+    if not run.get("failed") or not counts or not isinstance(total, int):
+        return None
+    return int(sum(counts)) if 0 < sum(counts) < total else None
+
+
 def run_page(conn, run_id: str) -> dict | None:
     row = get_run(conn, run_id)
     if row is None:
@@ -321,7 +332,10 @@ def run_page(conn, run_id: str) -> dict | None:
     run = _decorate_run(_row_dict(row))
     metrics = _metrics_at(run["json_path"]) or {}
     objects = _objects(run)
-    interesting = [o for o in objects if o.get("result") in INTERESTING]
+    played = _played(run, metrics)
+    interesting = [o for o in objects if o.get("result") in INTERESTING
+                   and not (o["result"] == "miss" and played is not None
+                            and (o.get("i") or 0) >= played)]
     report_sections = []
     if metrics:
         try:
@@ -337,12 +351,14 @@ def run_page(conn, run_id: str) -> dict | None:
         title = f"{title} [{beatmap['version']}]"
     from .boards import build as build_boards
 
-    boards = (build_boards(metrics, objects) if objects else
+    boards = (build_boards(metrics, objects, played) if objects else
               {"playfield": {"w": 512.0, "h": 384.0}, "misses": [],
-               "heat": [], "good": []})
+               "heat": [], "detailed": 0, "good": []})
     duration = max((o.get("t") or 0) for o in objects) if objects else 0
     return {
         "run": run,
+        "played": played,
+        "unreached": metrics["n_objects"] - played if played is not None else None,
         "target": _target(report_sections),
         "metrics": metrics,
         "beatmap": beatmap,

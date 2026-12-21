@@ -45,9 +45,10 @@ def edit(out, i, change):
     path.write_text(json.dumps(doc))
 
 
-def objects(out, i, n=12):
+def objects(out, i, n=12, missed=(3,)):
     path = out / f"m{i}_objects.json"
-    path.write_text(json.dumps({"schema_version": 1, "objects": tw.obj_rows(n)}))
+    rows = [{**o, "result": "miss" if o["i"] in missed else "300"} for o in tw.obj_rows(n)]
+    path.write_text(json.dumps({"schema_version": 1, "objects": rows}))
     doc = out / f"m{i}_metrics.json"
     index.upsert_run(json.loads(doc.read_text()), doc, objects_path=path, outdir=out,
                      map_path=tw.DEAF)
@@ -86,7 +87,7 @@ def test_a_place_is_named_when_the_misses_pile_up():
     (run_(), {}, "The metrics file of this run is missing"),
     (run_(failed=True), {"counts_recorded": {"300": 30, "miss": 10}},
      "This run failed after 40 of 100 objects"),
-    (run_(failed=True), {"trust": {}}, "This run failed. Its numbers"),
+    (run_(failed=True), {"trust": {}}, "count objects you never reached as misses"),
     (run_(is_relax=True, mod_string="RX"), {"aim_px": {"mean_norm": 0.41}},
      "The game tapped for you (Relax)"),
     (run_(is_relax=True, mod_string="AP"), {"trust": {}}, "The game aimed for you (Autopilot)"),
@@ -240,11 +241,80 @@ def test_a_run_whose_map_is_not_indexed(out):
 def test_a_count_the_model_does_not_share_is_explained(out):
     rows = [miss_row(i, 1000.0 + i * 100) for i in (3, 5)]
     write(out, 1, 0.9, miss=3, misses=rows)
-    objects(out, 1)
+    objects(out, 1, missed=(3, 5))
     assert "The game counted 3 misses. The replay model finds 2" in panel(get(out), "boards")
     write(out, 2, 0.9, miss=2, misses=rows)
-    objects(out, 2)
+    objects(out, 2, missed=(3, 5))
     assert "The game counted" not in panel(get(out, 2), "boards")
+
+
+# ------------------------------------------- failed runs and the miss list --
+
+def failed(out, known=True):
+    """The game recorded 96 of 120 objects and 5 misses. The analysis judged all
+    120, so it holds 29, and the sidecar details the 24 at the end and one real."""
+    real, never = (10, 30, 50, 70, 90), tuple(range(96, 120))
+    write(out, 1, 0.7, failed=True, miss=5,
+          misses=[miss_row(i, 1000.0 + i * 100) for i in never + real[:1]])
+
+    def change(doc):
+        doc["n_objects"] = 120 if known else None
+        doc["patterns"] = {"stream": {"n": 60, "miss": 27, "miss_rate": 0.45, "acc": 0.5},
+                           "flow": {"n": 60, "miss": 2, "miss_rate": 0.03, "acc": 0.95}}
+    edit(out, 1, change)
+    objects(out, 1, 120, missed=real + never)
+    return get(out)
+
+
+def test_a_failed_run_says_which_numbers_count_objects_never_reached(out):
+    html = failed(out)
+    todo = panel(html, "todo")
+    assert "The counts above cover the part you played" in todo
+    assert "also count the 24 objects you never reached as misses" in todo
+    assert "cover only the part you played" not in html
+    assert "The last 24 objects were never reached" in panel(html, "chart")
+    assert "The tables count the 24 objects you never reached" in panel(html, "report")
+
+
+def test_a_failed_run_names_no_worst_pattern(out):
+    html = failed(out)
+    target = text(html.split('id="target"', 1)[1].split("</details>")[0])
+    assert "By pattern" in target and "What to work on" not in target
+    assert "No pattern is named for a failed run: the 24 objects" in target
+    assert "27" in target                       # the table itself stays
+
+
+def test_the_misses_tab_of_a_failed_run_holds_the_part_played(out):
+    html = failed(out)
+    boards = panel(html, "boards")
+    assert "see all 5 misses" in panel(html, "todo")
+    assert "every miss on the playfield (5)" in boards and "1 near-miss" in boards
+    assert "leaves out the 24 objects you never reached" in boards
+    assert "The game counted" not in boards
+    assert "5 of 120 objects" in html and "every non-300 you got to" in html
+
+
+def test_a_failed_run_without_a_known_number_gives_none(out):
+    html = failed(out, known=False)
+    assert "also count objects you never reached as misses" in panel(html, "todo")
+    assert "Objects after the fail were never reached" in panel(html, "chart")
+    assert "Objects you never reached count as misses here" in panel(html, "boards")
+    assert "None" not in text(html.split("<main", 1)[1])
+
+
+def test_the_miss_count_is_the_list_not_the_details_kept(out):
+    missed = tuple(range(0, 120, 4))
+    write(out, 1, 0.8, miss=30, misses=[miss_row(i, 1000.0 + i * 100) for i in missed[:25]])
+    objects(out, 1, 120, missed=missed)
+    html = get(out)
+    boards = panel(html, "boards")
+    assert "see all 30 misses" in panel(html, "todo")
+    assert "every miss on the playfield (30)" in boards
+    assert "Picked from the 25 of 30 misses the file keeps details of" in boards
+    assert "never reached" not in text(html.split("<main", 1)[1])
+    write(out, 2, 0.8, miss=1, misses=[miss_row(3, 1300.0)])
+    objects(out, 2)
+    assert "Picked from" not in panel(get(out, 2), "boards")
 
 
 # -------------------------------------------------------------------- rank --

@@ -220,6 +220,17 @@ rank (shared with the map page), the comparison, the attempt strip and the lead.
   with one sentence and one thing to try; the rule, the numbers behind it and
   what it leaves out sit under "how this is worked out". An untrusted run says
   that its places are approximate instead of naming one.
+- **A failed run** has two scopes. The counts and the accuracy come from the game
+  and cover the part played. The analysis judges the whole map, so the pattern
+  table, the chart and the report count the objects never reached as misses.
+  `data._played` is the game's count of judged objects; `unreached` is
+  `n_objects` minus that. The page says the number at each of those places. The
+  overview names no worst pattern (the report tab keeps the report's own line,
+  under a warning), and the misses tab leaves those objects out. The boundary is
+  by object index and can be off by a few objects right at the fail.
+- **The miss count** on the tab, the link and the playfield is every miss in the
+  per-object file. The sidecar's `autopsy.misses.rows` stops at 25, furthest
+  first; only the near-miss boards need it, and they say when it is cut.
 - **Attempt strip** (`partials/run_strip.html`): every attempt on the map,
   oldest first, on every tab. Each card is a plain link that keeps `?tab=`, so it
   works without JavaScript. Left/right arrows move along it.

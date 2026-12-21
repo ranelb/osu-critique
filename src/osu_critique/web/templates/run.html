@@ -68,6 +68,7 @@
     <b>Judgement differs from the game.</b>
     {% if tr.get('judged') is not none %}{{ tr.get('abs_delta_total') }} of {{ tr.get('judged') }} objects disagree
     ({{ tr.get('abs_delta_pct') | num(1) }}%, miss {{ (tr.get('count_deltas') or {}).get('miss', 0) }}).{% endif %}
+    {% if me.failed %}The analysis counts {{ 'the %d objects' % unreached if unreached else 'objects' }} you never reached as misses.{% endif %}
     Every per-pattern number below is approximate: read the counts as the truth.
   </div>
   {% endif %}
@@ -89,8 +90,8 @@
     {% if target %}
     <details class="panel fold" id="target" data-live="target" open>
       <summary>
-        <span class="st">What to work on</span>
-        <span class="peek">by pattern, from the rule-based report</span>
+        <span class="st">{{ 'By pattern' if me.failed else 'What to work on' }}</span>
+        <span class="peek">{{ 'from the rule-based report' if me.failed else 'by pattern, from the rule-based report' }}</span>
       </summary>
       <p class="rnote {{ target.note.tone }}">{{ target.note.text }}</p>
       {% if target.rows %}
@@ -109,6 +110,7 @@
               data-w300="{{ win.get('300') }}" data-w100="{{ win.get('100') }}" data-w50="{{ win.get('50') }}"{% if lead.hot %}
               data-hot="{{ lead.hot.first }}-{{ lead.hot.last }}"{% endif %}></canvas>
       <p class="key" aria-hidden="true"><i class="k-300"></i>300 <i class="k-100"></i>100 <i class="k-50"></i>50 <i class="k-miss"></i>miss</p>
+      {% if me.failed %}<p class="fineprint">{{ 'The last %d objects were' % unreached if unreached else 'Objects after the fail were' }} never reached. They are drawn as misses.</p>{% endif %}
       <details class="more"><summary>how to read this</summary><p class="fineprint">Each dot is a judged object: above the line you hit late, below
         it early. The bands are the hit windows{% if win.get('300') is number %} (±{{ win.get('300') | num(1) }} ms for a 300){% endif %}. A miss has no hit error, so
         it is a red mark along the top.</p></details>
@@ -149,18 +151,24 @@
   </div>
 
   <section class="panel mp" id="boards" data-live="boards" {{ in_tabs('misses') }}>
-    <h2>Where it went wrong <small>{{ boards.misses | length }} near-miss{{ '' if boards.misses | length == 1 else 'es' }}{% if boards.good %} · {{ boards.good | length }} clean stretch{{ '' if boards.good | length == 1 else 'es' }}{% endif %}</small></h2>
+    <h2>Where it went wrong <small>{% if boards.misses or not boards.heat %}{{ boards.misses | length }} near-miss{{ '' if boards.misses | length == 1 else 'es' }}{% if boards.good %} · {% endif %}{% endif %}{% if boards.good %}{{ boards.good | length }} clean stretch{{ '' if boards.good | length == 1 else 'es' }}{% endif %}</small></h2>
     {% if objects_available %}
     <script type="application/json" id="boards-data">{{ boards | tojson }}</script>
     {% if boards.misses or boards.heat or boards.good %}
     {% if boards.misses %}
     <p class="lead2">The misses you almost had, closest first, each with the notes around it. The red circle is the miss.</p>
+    {% if boards.heat | length > boards.detailed %}
+    <p class="fineprint">Picked from the {{ boards.detailed }} of {{ boards.heat | length }} misses the file keeps details of. It keeps those where the cursor was furthest off at the note's time, so closer ones can be missing here.</p>
+    {% endif %}
     <div class="boardgrid" id="miss-boards"></div>
     {% elif boards.heat %}
-    <p class="lead2">No miss came close enough to draw on its own. All of them are on the playfield below.</p>
+    <p class="lead2">The file keeps no details of these misses, so the close ones cannot be drawn. All of them are on the playfield below.</p>
     {% endif %}
     {% if boards.heat and me.miss is not none and me.miss != boards.heat | length %}
     <p class="fineprint">The game counted {{ me.miss }} miss{{ '' if me.miss == 1 else 'es' }}. The replay model finds {{ boards.heat | length }}, and these are the model's.</p>
+    {% endif %}
+    {% if me.failed %}
+    <p class="fineprint">{% if unreached %}This tab leaves out the {{ unreached }} objects you never reached.{% else %}Objects you never reached count as misses here.{% endif %}</p>
     {% endif %}
     <div class="boardrow">
       {% if boards.heat %}
@@ -192,7 +200,7 @@
       cursor came to the centre, in circle radii: below 1.00 it was on the circle. “Press” is how far the tap was from the right time. On the playfield, a
       bigger and brighter dot is a closer miss.</p></details>
     {% else %}
-    <p class="muted">No misses in this run, and no clean stretch long enough to call out.</p>
+    <p class="muted">No misses in {{ 'the part you played' if unreached else 'this run' }}, and no clean stretch long enough to call out.</p>
     {% endif %}
     {% else %}
     <p class="muted">No per-object records for this run (<code>--no-objects</code>).</p>
@@ -202,7 +210,7 @@
   <details class="panel fold mp" id="objects" data-live="objects" {{ in_tabs('misses') }}>
     <summary>
       <span class="st">Objects worth looking at</span>
-      <span class="peek">{% if objects_available %}{{ n_interesting }} of {{ n_objects }} objects: every miss and every non-300, in map order{% else %}no per-object records for this run — it was analysed with <code>--no-objects</code>{% endif %}</span>
+      <span class="peek">{% if objects_available %}{{ n_interesting }} of {{ n_objects }} objects: every miss and every non-300{{ ' you got to' if unreached }}, in map order{% else %}no per-object records for this run — it was analysed with <code>--no-objects</code>{% endif %}</span>
     </summary>
     {% if objects_available %}
     <p class="fineprint" id="row-note" role="status">Pick a row to put the note playhead there.</p>
@@ -282,6 +290,7 @@
            target="_blank" rel="noopener" aria-label="open the report as plain text">text</a>
       </span>{% endif %}</h2>
     {% if tb.get('note') %}<p class="notice">time base: {{ tb.get('note') }}</p>{% endif %}
+    {% if me.failed and n_report_sections %}<p class="notice">This run failed. The tables count {{ 'the %d objects' % unreached if unreached else 'objects' }} you never reached as misses, so do not read a worst pattern from them.</p>{% endif %}
     {% if n_report_sections %}
     <div class="rsections">
     {% for s in report_sections %}

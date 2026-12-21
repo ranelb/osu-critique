@@ -31,9 +31,23 @@ def _clip(value, low, high):
     return max(low, min(high, value))
 
 
-def miss_boards(metrics, objects, limit: int = 8) -> list[dict]:
-    """The near-misses, each with its 5-note window for a small board."""
+def _miss_rows(metrics, played=None):
+    """The misses the sidecar keeps details of: at most 25, furthest first
+    (``autopsy.MAX_MISSES``), so this is not the list of all misses."""
     rows = ((metrics.get("autopsy") or {}).get("misses") or {}).get("rows") or []
+    return [m for m in rows if played is None or (m.get("i") or 0) < played]
+
+
+def missed(objects, played=None) -> list[dict]:
+    """Every missed object. ``played`` is how many objects a failed run got to:
+    the analysis judges the whole map, so the ones after that are misses too."""
+    return [o for o in objects if o.get("result") == "miss"
+            and (played is None or (o.get("i") or 0) < played)]
+
+
+def miss_boards(metrics, objects, limit: int = 8, played=None) -> list[dict]:
+    """The near-misses, each with its 5-note window for a small board."""
+    rows = _miss_rows(metrics, played)
     by_i = _objects_by_index(objects)
     printable = [m for m in rows if m.get("i") in by_i]
     # closest approach first: those are the misses that were almost hits
@@ -59,19 +73,14 @@ def miss_boards(metrics, objects, limit: int = 8) -> list[dict]:
     return boards
 
 
-def miss_heat(metrics, objects) -> list[dict]:
-    """Every miss as a point on the playfield (for one overview canvas)."""
-    by_i = _objects_by_index(objects)
-    rows = ((metrics.get("autopsy") or {}).get("misses") or {}).get("rows") or []
-    out = []
-    for miss in rows:
-        obj = by_i.get(miss.get("i"))
-        if obj is None:
-            continue
-        out.append({"x": _clip(obj.get("x", 0), 0, PLAYFIELD[0]),
-                    "y": _clip(obj.get("y", 0), 0, PLAYFIELD[1]),
-                    "closest_r": _num(miss.get("closest_r"))})
-    return out
+def miss_heat(metrics, objects, played=None) -> list[dict]:
+    """Every miss as a point on the playfield (for one overview canvas).
+    ``closest_r`` is None for a miss the sidecar keeps no details of."""
+    closest = {m.get("i"): m.get("closest_r") for m in _miss_rows(metrics)}
+    return [{"x": _clip(o.get("x") or 0, 0, PLAYFIELD[0]),
+             "y": _clip(o.get("y") or 0, 0, PLAYFIELD[1]),
+             "closest_r": _num(closest.get(o.get("i")))}
+            for o in missed(objects, played)]
 
 
 def good_stretches(metrics, limit: int = 3) -> list[dict]:
@@ -117,11 +126,12 @@ def good_stretches(metrics, limit: int = 3) -> list[dict]:
     return out
 
 
-def build(metrics, objects) -> dict:
+def build(metrics, objects, played=None) -> dict:
     return {
         "playfield": {"w": PLAYFIELD[0], "h": PLAYFIELD[1]},
         "radius": _num(metrics.get("spacing_radius"), 2) or 40.0,
-        "misses": miss_boards(metrics, objects),
-        "heat": miss_heat(metrics, objects),
+        "misses": miss_boards(metrics, objects, played=played),
+        "heat": miss_heat(metrics, objects, played),
+        "detailed": len(_miss_rows(metrics, played)),
         "good": good_stretches(metrics),
     }
