@@ -199,7 +199,7 @@ def test_map_page_golden_structure(client):
     assert headings == ["Attempts", "Cross-attempt structure", "Annotations"]
     # newest attempt first in the table, with its real numbers
     table = html.split('id="attempts"')[1]
-    assert table.index("2026-09-20 10:00") < table.index("2026-09-10 10:00")
+    assert table.index("2026-09-20<") < table.index("2026-09-10<")
     assert "95.00%" in html and "80.00%" in html
     # the untrusted attempt is marked, not hidden
     assert "differs" in html
@@ -208,7 +208,7 @@ def test_map_page_golden_structure(client):
 def test_map_attempts_partial_is_a_fragment(client):
     r = client.get(f"/map/{MAP_A}/attempts", params={"sort": "accuracy"})
     assert r.status_code == 200
-    assert r.text.lstrip().startswith('<section class="panel" id="attempts">')
+    assert r.text.lstrip().startswith('<section class="panel mp" id="attempts"')
     assert "<html" not in r.text
 
 
@@ -423,7 +423,7 @@ def test_map_note_shows_on_the_map_and_on_every_attempt(client):
     r = post_note(client, f"/map/{MAP_A}/annotations",
                   body="the second kiai is the wall", t="2:14.312", tag="kiai jumps")
     assert r.status_code == 303
-    assert r.headers["location"] == f"/map/{MAP_A}"
+    assert r.headers["location"] == f"/map/{MAP_A}?tab=notes"
 
     page = client.get(f"/map/{MAP_A}").text
     assert "the second kiai is the wall" in page
@@ -866,11 +866,12 @@ def test_report_txt_is_the_cli_rendering(tmp_path):
     assert c.get("/run/" + "9" * 32 + "/report.txt").status_code == 404
 
 
-def test_the_map_page_has_a_rail_too(client):
+def test_the_map_page_has_tabs_instead_of_a_rail(client):
     page = client.get("/map/" + MAP_A).text
-    assert 'class="rail"' in page
-    for anchor in ("attempts", "annotations"):
-        assert f'data-spy="{anchor}"' in page
+    assert 'class="rail"' not in page
+    for tab in ("overview", "attempts", "patterns", "notes"):
+        assert f'href="/map/{MAP_A}?tab={tab}" data-tab="{tab}"' in page
+    for anchor in ("progress", "attempts", "cross", "annotations"):
         assert f'id="{anchor}"' in page
 
 

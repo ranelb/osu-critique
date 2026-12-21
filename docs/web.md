@@ -22,7 +22,7 @@ skip), then serves until interrupted.
 | `/learn` | the glossary: every term the dashboard prints, defined once with an anchor, a one-liner and how it is computed. Linked from every card label (native `title` tooltip) and from the widget headers. See [Teaching](#teaching). |
 | `/settings` | dashboard layout (player, stretch, card count, buckets, widget order/windows, the play-next blur), the blacklist manager, and read-only resolved paths. See [Settings](#settings). |
 | `POST /blacklist`, `POST /blacklist/remove` | the × on a card and the manager: add/remove a difficulty or a whole beatmapset. Canonical in `out/blacklist.json` (see [recommend.md](recommend.md)). |
-| `/map/<beatmap_md5>` | hero cover + `[Metadata]` from the `.osu`, star/status pills, attempt table (sortable via htmx, no page reload), the cross-attempt block (first → latest per family/shape, with the `attempts` gate and verdict). |
+| `/map/<beatmap_md5>` | one map: header with the set's difficulties, the selected attempt as a results panel, what to do here, progress, attempts (sortable in place), patterns across attempts, notes. `?tab=` and `?run=` pick the tab and the attempt. Installed maps you never played have a page too, from the library scan. See [The map page](#the-map-page). |
 | `/run/<run_id>` | the trust banner **first**, then accuracy/UR/counts/combo/hit-error/aim cards, a hit-error-over-time chart, and then five folds: "where it went wrong", the objects worth looking at, the deterministic report as **cards with tables** (see below), the stored LLM critique (read-only, with a link into the tab), and the notes. A left rail jumps between them. |
 | `/api/objects/<run_id>` | the per-object JSON, verbatim as `analyze` wrote it. |
 | `/api/map/<md5>`, `/api/runs` | the same data the pages render, for anything that wants JSON. |
@@ -43,14 +43,16 @@ The look follows osu!lazer's own overlays, rebuilt from tokens rather than
 copied art. Three things carry it: **a hue per section**, **the four judgement
 colours**, and **the cover art of the maps**.
 
-**Section hue.** Every page sets `--hue` on `<body>` from `section_hue(path)`
+**Section hue.** Every page sets `--hue` on `<html>` from `section_hue(path)`
 (`web/app.py: SECTION_HUES`): home 333 (pink), maps/map/run 200, sessions 255,
 library pages (tags, collections, blacklist, queue) 125, ask 45, learn 160,
 settings 320. The surfaces are a ramp in that hue, the way lazer's
 `OverlayColourProvider` builds them: `--background6` … `--background1`,
 `--content1/2`, `--light1..4`, `--highlight1`, `--dark1..6`. The old names
 (`--bg`, `--panel`, `--pink`, `--line` …) are aliases onto the ramp, so a page
-that has not been redesigned yet still picks up its section's hue. Each nav
+that has not been redesigned yet still picks up its section's hue. The hue has to
+sit on `<html>`: the ramp is declared on `:root` and a custom property is
+computed where it is declared, so a hue set on `<body>` left every page pink. Each nav
 link carries its own `--h`, so the dot beside it shows where it leads.
 
 | token | role |
@@ -142,8 +144,8 @@ Rules that stay:
 
 - **An image earns its place.** Covers come from `/api/cover/<md5>`; the home
   header uses the map you played last (`dashboard.hero()`).
-- **Two motions.** The accuracy line draws itself once, and song select moves to
-  the new selection; `prefers-reduced-motion` removes both and the cover hover
+- **Two motions on home.** The accuracy line draws itself once, and song select
+  moves to the new selection; `prefers-reduced-motion` removes both and the cover hover
   scale, leaving song select a 150 ms fade.
 - **No ALL-CAPS chrome.** `text-transform: uppercase` appears nowhere.
 - **The chart colour is the verdict.** A week's dot is cyan at or above your own
@@ -152,6 +154,52 @@ Rules that stay:
 `/api/cover/<md5>` resolves through `library_beatmaps` when `beatmaps` has no
 row: a recommendation is usually a map you have never played, and the played
 maps table cannot answer for it.
+
+### The map page
+
+`data.map_page` is the data (and `/api/map`); `web/mapview.py` adds what only the
+page draws: grades, the comparison with the first run, the miss section, the
+lead sentence, the map's facts and the set's difficulties.
+
+- **Header.** Cover, title, a dot per difficulty in the set (star colour,
+  pointing at one names it), then the tabs and two actions: open in osu! as a
+  plain sheared button, and queue. The cover is shaded behind the text enough
+  for WCAG AA on a pure white cover.
+- **Selected attempt.** Lazer's results panel on its side: accuracy ring, rank,
+  counts, and the change since the first completed run with the same mods. The
+  best run is shown first. A table row, a chart dot or arrow up/down picks
+  another; "open run" is the link that leaves the page. While the panel is
+  scrolled away, a picked run is repeated in a bar at the bottom (`.r-dock`).
+- **The rank** uses lazer's cutoffs on the classic accuracy the site shows, so a
+  play near a cutoff can read one grade lower than in the game.
+- **What to do here** is the first rule in `mapview.lead` that applies: never
+  played, no completed run, misses in one place, the same pattern every run, one
+  run, almost no misses, nothing stands out. `hot_section` names a place only
+  with 10 pooled misses, 35 % of them in it, 2.5 times its share of the objects
+  and at least two plays. Untrusted runs and runs on another version of the map
+  are left out, because their misses are misplaced.
+- **Tabs** (`mapview.TABS`) show and hide panels (`data-tab-in`). Each is a
+  link to `?tab=`; an address like `#annotations` opens the tab that holds it.
+  The overview lists eight attempts, the attempts tab all of them.
+- **The chart has no `viewBox`**: x is in percent, y and radii in px, so the
+  width changes the spacing and never the shape of a dot.
+
+Motion, same rules as song select (starts from what is drawn, nothing queues,
+reduced motion leaves short fades). Sources in ppy/osu `2684b57`, `osu.Game/`:
+
+| what | motion | source |
+|---|---|---|
+| ring, accuracy, counts | roll from the shown value, 3000 ms OutPow10 | `Screens/Ranking/Expanded/Accuracy/AccuracyCircle.cs:49,269` |
+| rank letter | 200 ms OutQuint, 20 px | `.../Accuracy/RankText.cs:107,117` |
+| tab underline | 500 ms OutQuint | `Graphics/UserInterface/OsuTabControl.cs:100` |
+| tab text colour | 120 ms | `Overlays/OverlayTabControl.cs:140` |
+| panels, table rows, the list opening | 400 ms OutQuint | `Screens/Select/Panel.cs:34` |
+| bottom bar | 500 ms OutQuint | `Screens/Footer/ScreenFooter.cs:47,217-219` |
+| row hover | 100 ms OutQuint | `Overlays/BeatmapSet/Scores/ScoreTableRowBackground.cs:17` |
+| difficulty name | 100 ms | `Overlays/BeatmapSet/BeatmapPicker.cs:370` |
+
+One deviation: the ring starts at the value it shows instead of zero, and there
+is no 450 ms wait, because picking runs here is comparing and not a reveal.
 
 ### The widgets
 
@@ -280,7 +328,7 @@ tooltip behind.
 
 ## The rail
 
-Every page except the maps grid carries a left rail (`partials/rail.html`): one
+The run, feed and ask pages carry a left rail (`partials/rail.html`): one
 anchor per block, built from a `toc` list the route puts in the context, so it
 cannot drift from the markup. Entries carry a count when the block holds a
 countable thing — objects, sections, notes, attempts — and no count when a count

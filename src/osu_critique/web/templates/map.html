@@ -1,160 +1,251 @@
 {% extends "base.html" %}
 {% from "partials/notes.html" import note_list with context %}
 {% from "partials/osu.html" import open_in_osu, osu_open with context %}
-{% from "partials/rail.html" import rail with context %}
 {% from "partials/gloss.html" import pattern with context %}
+{% from "partials/map_bits.html" import mod_pills, bar, in_tabs with context %}
+{% set here = request.url.path %}
+{% set name = beatmap.title_unicode or beatmap.title %}
+{% set by = beatmap.artist_unicode or beatmap.artist %}
 {% block title %}{{ title_display }} · osu-critique{% endblock %}
-{% block main_class %}has-rail{% endblock %}
-{% block rail %}{{ rail(toc, 'this map') }}{% endblock %}
-{% block body %}
-<article class="map">
-  <header class="map-hero">
-    <img class="hero-img" src="/api/cover/{{ md5 }}?size=hero" alt="" onerror="this.remove()">
-    <div class="hero-shade"></div>
-    <div class="hero-text">
-      <div class="crumbs"><a href="/maps">maps</a><span>/</span>{{ title_display }}</div>
-      <h1>{{ title_display }}</h1>
-      <p class="meta">
-        {% if beatmap.version %}<b class="diffname">[{{ beatmap.version }}]</b>{% endif %}
-        {% if beatmap.creator %}mapped by <b>{{ beatmap.creator }}</b>{% endif %}
-        {% if beatmap.beatmap_id %}<span class="muted">#{{ beatmap.beatmap_id }}</span>{% endif %}
-        {% if sr %}<span class="pill star">{{ sr | star }}</span>{% endif %}
-        {% if status %}<span class="pill st-{{ status }}">{{ status }}</span>{% endif %}
-      </p>
-    </div>
-  </header>
+{% block main_class %}dash-main map-main{% endblock %}
 
-  {% set is_blocked = (md5 in blocked_maps) or (beatmap.set_id in blocked_sets) %}
-  <p class="fineprint map-actions">
-    {{ open_in_osu(md5, request.url.path, 'play in osu!') }}
-    <span class="muted" title="the button asks the machine running this server to open osu!; the osu:// link asks your browser, for when the game runs on the device you are browsing from">or</span>
-    {{ osu_open(beatmap.beatmap_id, beatmap.set_id, 'osu:// link') }}
-    {% if in_queue %}<a class="pill" href="/#w-queue" title="this map is in your play-next queue">queued</a>
-    {% else %}
-    <form method="post" action="/queue/add" class="inline">
-      <input type="hidden" name="md5" value="{{ md5 }}">
-      <input type="hidden" name="why" value="from the map page">
-      <input type="hidden" name="next" value="{{ request.url.path }}">
-      <button class="link" title="add to the play-next queue on the dashboard">+ queue</button>
-    </form>
-    {% endif %}
-    {% if is_blocked %}
-      <span class="pill bad-pill">blacklisted</span> — the recommender will not
-      suggest this again.
-      <form method="post" action="/blacklist/remove" class="inline">
+{% macro diff_dot(d) %}
+<a href="/map/{{ d.md5 }}" class="ddot{{ ' on' if d.current }}"{% if d.current %} aria-current="page"{% endif %}
+   style="--dc:{{ d.sr | star_colour if d.sr else '#777' }}; --di:{{ d.sr | star_ink if d.sr else '#fff' }}"><i></i><span class="dn">{% if d.sr %}<span class="sr-pill">{{ '%.2f' | format(d.sr) }}</span>{% endif %}<b>{{ d.version }}</b></span></a>
+{% endmacro %}
+
+{% block overlay %}
+<header class="ohead mhead">
+  <div class="ohead-cover" style="background-image:url('/api/cover/{{ md5 }}?size=hero')"></div>
+  <div class="ohead-title">
+    <div class="ohead-text">
+      <div class="crumbs"><a href="/maps">maps</a><span>/</span>beatmap
+        {% if status %}<b class="status st-{{ status }}">{{ status }}</b>{% endif %}
+        · {{ n_attempts }} attempt{{ '' if n_attempts == 1 else 's' }}</div>
+      <h1 class="mtitle{{ ' long' if (name or title_display) | length > 48 }}">{{ name or title_display }}</h1>
+      {% if name and by %}<p class="martist">{{ by }}</p>{% endif %}
+      <div class="diffs">
+        {% if diffs | length > 1 %}
+        {% set at = namespace(i=0) %}{% for d in diffs %}{% if d.current %}{% set at.i = loop.index0 %}{% endif %}{% endfor %}
+        {% set lo = [[at.i - 7, diffs | length - 15] | min, 0] | max %}
+        <nav class="ddots" aria-label="difficulties in this set">
+          {% for d in diffs[lo:lo + 15] %}{{ diff_dot(d) }}{% endfor %}
+        </nav>
+        {% endif %}
+        <p class="diffline"{% if sr %} style="--dc:{{ sr | star_colour }}; --di:{{ sr | star_ink }}"{% endif %}>
+          {% if sr %}<span class="sr-pill">{{ '%.2f' | format(sr) }}</span>{% endif %}
+          {% if beatmap.version %}<b class="diffname">{{ beatmap.version }}</b>{% endif %}
+          {% if beatmap.creator %}<span>mapped by {{ beatmap.creator }}</span>{% endif %}
+          {% if beatmap.beatmap_id %}<span>#{{ beatmap.beatmap_id }}</span>{% endif %}
+        </p>
+      </div>
+      {% if diffs | length > 15 %}
+      <details class="more alldiffs"><summary>all {{ diffs | length }} difficulties</summary>
+        <ul>{% for d in diffs %}<li><a href="/map/{{ d.md5 }}"{% if d.current %} aria-current="page"{% endif %}>{% if d.sr %}{{ '%.2f' | format(d.sr) }}★ {% endif %}{{ d.version }}</a></li>{% endfor %}</ul>
+      </details>
+      {% endif %}
+    </div>
+  </div>
+  <div class="tabs mtabs">
+    <nav class="tablist" data-tabs="tab" aria-label="this map">
+      {% for t in tabs %}
+      <a href="{{ here }}?tab={{ t.id }}" data-tab="{{ t.id }}"{% if t.id == tab %} aria-current="true"{% endif %}>{{ t.label }}{% if t.count %}<span class="count" id="count-{{ t.id }}">{{ t.count }}</span>{% elif t.id == 'notes' %}<span class="count" id="count-notes"></span>{% endif %}</a>
+      {% endfor %}
+      <i class="tab-bar" aria-hidden="true"></i>
+    </nav>
+    <div class="tab-acts">
+      {% if open_note %}{% include "partials/open_note.html" %}{% endif %}
+      {{ open_in_osu(md5, here, 'open in osu!', 'accent') }}
+      <span class="live" id="map-queue">
+      {% if in_queue %}<a class="shb" href="/#w-queue" title="this map is in your play-next queue"><span>✓ queued</span></a>
+      {% else %}
+      {% if queued == 'full' %}<span class="fineprint warn">the queue is full</span>{% endif %}
+      <form method="post" action="/queue/add" class="inline" hx-post="/queue/add"
+            hx-target="#map-queue" hx-select="#map-queue" hx-swap="outerHTML swap:150ms">
         <input type="hidden" name="md5" value="{{ md5 }}">
-        {% if beatmap.set_id %}<input type="hidden" name="set_id" value="{{ beatmap.set_id }}">{% endif %}
-        <input type="hidden" name="next" value="{{ request.url.path }}">
-        <button class="link">unblock</button>
-      </form>
-    {% else %}
-      <form method="post" action="/blacklist" class="inline">
-        <input type="hidden" name="md5" value="{{ md5 }}">
-        <input type="hidden" name="next" value="{{ request.url.path }}">
-        <button class="link" name="scope" value="map">× never suggest this difficulty</button>
-      </form>
-      {% if beatmap.set_id %}
-      <form method="post" action="/blacklist" class="inline">
-        <input type="hidden" name="md5" value="{{ md5 }}">
-        <input type="hidden" name="set_id" value="{{ beatmap.set_id }}">
-        <input type="hidden" name="next" value="{{ request.url.path }}">
-        <button class="link" name="scope" value="set">× whole set</button>
+        <input type="hidden" name="why" value="from the map page">
+        <input type="hidden" name="next" value="{{ here }}">
+        <button class="shb" title="add to the play-next queue on the home page"><span>+ queue</span></button>
       </form>
       {% endif %}
-    {% endif %}
-  </p>
+      </span>
+    </div>
+  </div>
+</header>
+{% endblock %}
 
-  <section class="statrow">
-    <div class="statcard"><span class="k">attempts</span><span class="v">{{ n_attempts }}</span></div>
-    <div class="statcard"><span class="k">best accuracy <a class="gloss-mark" href="/learn#accuracy" title="the classic formula; osu!lazer's results screen usually reads higher">?</a></span><span class="v">{{ best.accuracy | pct if best else '—' }}</span>{% if best and best.mod_family and best.mod_family != 'NM' %}<span class="k">{{ best.mod_string }}</span>{% endif %}</div>
-    {% if relax_best %}<div class="statcard" title="Relax/Autopilot plays: the game taps, so they never count as your best"><span class="k">Relax best</span><span class="v">{{ relax_best.accuracy | pct }}</span></div>{% endif %}
-    <div class="statcard"><span class="k">average</span><span class="v">{{ avg_acc | pct }}</span></div>
-    <div class="statcard"><span class="k">untrusted</span><span class="v {% if untrusted %}warn{% endif %}">{{ untrusted }}</span></div>
-  </section>
-
-  {% if progress %}{% set pg = progress %}
-  <section class="panel" id="progress">
-    <h2>Progress <span class="count">{{ pg.n }} completed attempts</span></h2>
-    <p>First {{ pg.first | num(2) }}% → latest {{ pg.latest | num(2) }}%
-      {% set delta = pg.delta_pp %}{% include "partials/delta.html" %}</p>
-    {% include "partials/progress_svg.html" %}
-    <p class="fineprint">One dot per completed attempt without Relax, oldest on the left;
-      the larger dot is your best. Click a dot to open that run.</p>
+{% block body %}
+<article class="dash map" data-ss="run" data-at="{{ tab }}">
+  {% if picked %}
+  <section class="rhead mp" id="result" {{ in_tabs('overview attempts') }} aria-label="the selected attempt">
+    {% include "partials/map_result.html" %}
   </section>
   {% endif %}
 
-  {% include "partials/attempts.html" %}
+  <div class="mapcols">
+  <div class="mcol">
+    <section class="panel mp" id="todo" {{ in_tabs('overview') }}>
+      <h2>What to do here</h2>
+      <p class="lead">{% for text, strong in lead.parts %}{% if strong %}<b>{{ text }}</b>{% else %}{{ text }}{% endif %}{% endfor %}</p>
+      <p class="try"><b>Try:</b> {{ lead.todo }}</p>
+      {% if lead.how %}<details class="more"><summary>how this is worked out</summary><p class="fineprint">{{ lead.how }}</p></details>{% endif %}
+    </section>
 
-  {% if cross_attempt and cross_attempt.families %}
-  <section class="panel" id="cross">
-    <h2>Cross-attempt structure</h2>
-    <p class="verdict">{{ cross_attempt.verdict }}</p>
-    <p class="fineprint">first → latest of {{ cross_attempt.n_attempts }} attempts:
-      {{ cross_attempt.attempts[0].played_at | played }}
-      → {{ cross_attempt.attempts[-1].played_at | played }}.</p>
-    {% if cross_attempt.top %}
-    <div class="tscroll"><table class="data tight">
-      <thead><tr><th>biggest moves</th><th class="num">first</th><th class="num">latest</th>
-        <th class="num">Δ miss rate</th><th class="num">n (min)</th></tr></thead>
-      <tbody>
-      {% for f in cross_attempt.top %}
-        <tr>
-          <td>{{ pattern(f.name) }}</td>
-          <td class="num">{{ f.rates[0] | pct(1) }}</td>
-          <td class="num">{{ f.rates[-1] | pct(1) }}</td>
-          <td class="num {{ 'neg' if f.delta_pts > 0 else 'pos' }}">{{ '▲' if f.delta_pts > 0 else ('▼' if f.delta_pts < 0 else '=') }} {{ '%+.1f' | format(f.delta_pts) }} pp</td>
-          <td class="num muted">{{ f.n | min }}</td>
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table></div>
+    {% if progress %}{% set pg = progress %}
+    <section class="panel mp" id="progress" {{ in_tabs('overview') }}>
+      <h2>Progress <small>accuracy and misses, {{ pg.n }} completed attempts</small></h2>
+      <p class="pg-sum">First {{ pg.first | num(2) }}% → latest {{ pg.latest | num(2) }}%
+        {% set delta = pg.delta_pp %}{% include "partials/delta.html" %}</p>
+      {% include "partials/progress_svg.html" %}
+      <details class="more"><summary>how to read this</summary><p class="fineprint">One dot per completed attempt without Relax, oldest
+        on the left; the gold dot is your best. The bars are misses. Pick a dot to show that run above.</p></details>
+    </section>
     {% endif %}
-    <details class="more"><summary>every family and shape</summary>
-    {% for group_key, label in [('families', 'families'), ('shapes', 'shapes')] %}
+
+    {% include "partials/attempts.html" %}
+
+    <section class="panel mp" id="cross" {{ in_tabs('patterns') }}>
+      <h2>Cross-attempt structure</h2>
+    {% if cross_attempt and cross_attempt.families %}
+      <p class="lead">
+        {% if cross_attempt.stable_weaknesses %}Worse than the rest of the map in every attempt: {% for n in cross_attempt.stable_weaknesses %}<b>{{ n | label }}</b>{{ ', ' if not loop.last }}{% endfor %}.
+        {% else %}No pattern was clearly worse in every attempt.{% endif %}</p>
+      <p class="muted">First → latest of {{ cross_attempt.n_attempts }} attempts:
+        {{ cross_attempt.attempts[0].played_at | played }}
+        → {{ cross_attempt.attempts[-1].played_at | played }}.</p>
+      {% macro rates(rows, head) %}
+      <div class="tscroll"><table class="data tight">
+        <thead><tr><th>{{ head }}</th><th class="num">first</th><th class="num">latest</th>
+          <th class="num">change</th><th class="num">objects</th></tr></thead>
+        <tbody>
+        {% for f in rows %}
+          <tr>
+            <td>{{ pattern(f.name) }}</td>
+            <td class="num">{{ f.rates[0] | pct(1) }}</td>
+            <td class="num">{{ f.rates[-1] | pct(1) }}</td>
+            <td class="num {{ 'neg' if f.delta_pts > 0 else ('pos' if f.delta_pts < 0 else 'muted') }}">{{ '▲' if f.delta_pts > 0 else ('▼' if f.delta_pts < 0 else '=') }} {{ '%+.1f' | format(f.delta_pts) }} pp</td>
+            <td class="num muted">{{ f.n | min }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% endmacro %}
+      {% if cross_attempt.top %}{{ rates(cross_attempt.top, 'biggest moves, share not hit as 300') }}{% endif %}
+      <details class="more"><summary>every family and shape</summary>
+      {% for group_key in ['families', 'shapes'] %}
         {% set rows = cross_attempt[group_key] | selectattr('reported') | list %}
-        {% if rows %}
-        <div class="tscroll"><table class="data tight">
-          <thead><tr><th>{{ label }}</th><th class="num">first</th><th class="num">latest</th>
-            <th class="num">Δ miss rate</th><th class="num">n (min)</th></tr></thead>
-          <tbody>
-          {% for f in rows %}
-            <tr>
-              <td>{{ pattern(f.name) }}</td>
-              <td class="num">{{ f.rates[0] | pct(1) }}</td>
-              <td class="num">{{ f.rates[-1] | pct(1) }}</td>
-              <td class="num {{ 'neg' if f.delta_pts > 0 else 'pos' }}">{{ '▲' if f.delta_pts > 0 else ('▼' if f.delta_pts < 0 else '=') }} {{ '%+.1f' | format(f.delta_pts) }} pp</td>
-              <td class="num muted">{{ f.n | min }}</td>
-            </tr>
-          {% endfor %}
-          </tbody>
-        </table></div>
-        {% endif %}
+        {% if rows %}{{ rates(rows, group_key) }}{% endif %}
       {% endfor %}
-    </details>
-    <p class="fineprint">A rate is only reported where the bucket has at least the map's solid gate
-      ({{ cross_attempt.gate | round(0) | int }} objects). “consistent weakness” = worse than the play's own rate in
-      every attempt; “swings” is one-off noise until explained. Δ is the latest attempt's
-      miss rate minus the first's, in percentage points: ▲ means more misses.</p>
-  </section>
-  {% endif %}
-
-  <section class="panel" id="annotations">
-    <h2>Annotations <span class="count">{{ notes.map | length }}</span></h2>
-    {{ note_list(notes.map, "No map notes yet. Write one below — the coach reads these.") }}
-    <form method="post" action="/map/{{ md5 }}/annotations" class="note-form">
-      <textarea name="body" rows="2" required aria-label="note text"
-        placeholder="What you noticed about this map (e.g. “the second kiai is where I lose the rhythm”)"></textarea>
-      <div class="note-form-row">
-        <input name="t" placeholder="timestamp 2:14.312 (optional)" aria-label="timestamp, optional">
-        <input name="tag" placeholder="tags (optional)" aria-label="tags, optional">
-        <button type="submit">add map note</button>
-      </div>
-    </form>
-    {% if notes.run %}
-    <p class="fineprint">{{ notes.run | length }} run-scoped note{{ '' if notes.run | length == 1 else 's' }}
-      across attempts — open an attempt to read {{ 'it' if notes.run | length == 1 else 'them' }}.</p>
+      </details>
+      <details class="more"><summary>how this is worked out</summary>
+      <p class="fineprint">{{ cross_attempt.verdict }}</p>
+      <p class="fineprint">The rate is the share of a pattern's objects that were not a 300, misses
+        included. It is reported only where the pattern has at least
+        {{ cross_attempt.gate | round(0) | int }} objects in a run. “consistent weakness” is worse than the
+        run's own rate in every attempt; “swings” is one-off noise until explained. The change is the
+        latest attempt minus the first, in percentage points: ▲ is worse.</p></details>
+    {% else %}
+      <p class="empty">This compares pattern by pattern how your runs changed. It needs two analysed
+        attempts on this map.</p>
     {% endif %}
-  </section>
+    </section>
+
+    <section class="panel mp" id="annotations" {{ in_tabs('notes') }}>
+      <h2>Annotations</h2>
+      <div id="note-list">{{ note_list(notes.map, "No map notes yet. Write one below: the coach reads these.", here ~ '?tab=notes', True) }}</div>
+      <form method="post" action="/map/{{ md5 }}/annotations" class="note-form" data-live-form
+            hx-post="/map/{{ md5 }}/annotations" hx-target="#note-list" hx-select="#note-list"
+            hx-select-oob="#notes-short,#count-notes" hx-swap="outerHTML">
+        <textarea name="body" rows="2" required aria-label="note text"
+          placeholder="What you noticed about this map (e.g. “the second kiai is where I lose the rhythm”)"></textarea>
+        <div class="note-form-row">
+          <input name="t" placeholder="time 2:14.312 (optional)" aria-label="timestamp, optional">
+          <input name="tag" placeholder="tags (optional)" aria-label="tags, optional">
+          <button type="submit" class="shb accent"><span>add map note</span></button>
+          <span class="form-msg warn" role="status"></span>
+        </div>
+      </form>
+      {% if notes.run %}
+      <p class="fineprint">{{ notes.run | length }} run-scoped note{{ '' if notes.run | length == 1 else 's' }}
+        across attempts: open an attempt to read {{ 'it' if notes.run | length == 1 else 'them' }}.</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <aside class="mcol">
+    {% if facts %}
+    <section class="panel mp" id="facts" {{ in_tabs('overview attempts patterns notes') }}>
+      <h2>Map</h2>
+      <dl class="mfacts">
+        {% if facts.length_s %}<div><dt>length</dt><dd>{{ facts.length_s | clock }}</dd></div>{% endif %}
+        {% if facts.bpm %}<div><dt>bpm</dt><dd>{{ facts.bpm | num(0) }}</dd></div>{% endif %}
+        {% if facts.objects %}<div><dt>objects</dt><dd>{{ facts.objects }}</dd></div>{% endif %}
+      </dl>
+      {% for b in facts.bars %}{{ bar(b.label, b.value / 10, b.value | num(b.digits), b.label == 'stars') }}{% endfor %}
+    </section>
+    {% if facts.material %}
+    <section class="panel mp" id="material" {{ in_tabs('overview attempts patterns notes') }}>
+      <h2>Material</h2>
+      {% set most = facts.material | map(attribute='share') | max %}
+      {% for m in facts.material %}{{ bar(m.id | label, m.share, m.share | pct(0), m.share == most) }}{% endfor %}
+      {% if facts.sliders is not none %}{{ bar('sliders', facts.sliders, facts.sliders | pct(0)) }}{% endif %}
+      <p class="fineprint">Share of the objects by distance to the one before, in circle radii; sliders
+        are counted apart.</p>
+    </section>
+    {% endif %}
+    {% endif %}
+
+    <section class="panel mp" id="notes-side" {{ in_tabs('overview attempts patterns') }}>
+      <h2>Notes</h2>
+      <div id="notes-short">
+      {% for n in notes.map[:3] %}
+        <p class="nshort">{% if n.t_map is not none %}<span class="muted">{{ n.t_map | fmt_t }}</span> · {% endif %}{{ n.body | truncate(140) }}</p>
+      {% endfor %}
+      <a class="to-tab" href="{{ here }}?tab=notes" data-tab-go="notes">{% if notes.map %}all notes{% else %}write a note{% endif %} →</a>
+      </div>
+    </section>
+
+    {% set is_blocked = (md5 in blocked_maps) or (beatmap.set_id in blocked_sets) %}
+    <section class="panel mp" id="map-more" {{ in_tabs('overview attempts patterns notes') }}>
+      <h2>Suggestions</h2>
+      <div class="live" id="map-block">
+      {% if is_blocked %}
+        <p><span class="pill bad-pill">blacklisted</span> It will not be suggested again.</p>
+        <form method="post" action="/blacklist/remove" class="inline" hx-post="/blacklist/remove"
+              hx-target="#map-block" hx-select="#map-block" hx-swap="outerHTML swap:150ms">
+          <input type="hidden" name="md5" value="{{ md5 }}">
+          {% if beatmap.set_id %}<input type="hidden" name="set_id" value="{{ beatmap.set_id }}">{% endif %}
+          <input type="hidden" name="next" value="{{ here }}">
+          <button class="link">unblock</button>
+        </form>
+      {% else %}
+        <form method="post" action="/blacklist" class="inline" hx-post="/blacklist"
+              hx-target="#map-block" hx-select="#map-block" hx-swap="outerHTML swap:150ms">
+          <input type="hidden" name="md5" value="{{ md5 }}">
+          {% if beatmap.set_id %}<input type="hidden" name="set_id" value="{{ beatmap.set_id }}">{% endif %}
+          <input type="hidden" name="next" value="{{ here }}">
+          <button class="link" name="scope" value="map">× never suggest this difficulty</button>
+          {% if beatmap.set_id %}<button class="link" name="scope" value="set">× whole set</button>{% endif %}
+        </form>
+      {% endif %}
+      </div>
+      <p class="elsewhere" title="the open button asks the machine running this server to open osu!; the osu:// link asks your browser">Is the
+        game on the device you are browsing from? {{ osu_open(beatmap.beatmap_id, beatmap.set_id, 'osu:// link') }}</p>
+    </section>
+  </aside>
+  </div>
+  {% if picked and n_attempts > 1 %}
+  {# rises when a run is picked while the results panel is scrolled away #}
+  <div class="r-dock" inert>
+    <span>attempt <b data-dock-no>{{ picked.no }}</b></span>
+    <span class="rank rk-{{ picked.grade.key or 'none' }}{{ ' silver' if picked.grade.silver }}" data-dock-rank>{{ picked.grade.letter }}</span>
+    <span><b><span data-roll="acc" data-digits="2">{{ '%.2f' | format((picked.accuracy or 0) * 100) }}</span>%</b></span>
+    <span class="j-miss"><span data-roll="miss">{{ picked.miss }}</span> miss</span>
+    <a class="shb" href="#result" data-dock-top><span>details ↑</span></a>
+    <a class="shb" href="/run/{{ picked.run_id }}" data-dock-open><span>open run →</span></a>
+  </div>
+  {% endif %}
 </article>
 {% endblock %}
-{% block scripts %}<script src="/static/htmx.min.js" defer></script>{% endblock %}
+{% block scripts %}<script src="/static/htmx.min.js" defer></script>
+<script src="/static/app.js?v={{ asset_v }}" defer></script>{% endblock %}

@@ -1,46 +1,59 @@
-<section class="panel" id="attempts">
-<h2>Attempts <span class="count">{{ n_attempts }}</span></h2>
-{% if other_players %}<p class="fineprint">{{ other_players }} replay{{ "" if other_players == 1 else "s" }} by other players on this map {{ "is" if other_players == 1 else "are" }} not shown.</p>{% endif %}
+<section class="panel mp" id="attempts" data-tab-in="overview attempts"{% if tab and tab not in ('overview', 'attempts') %} hidden{% endif %}>
+{% from "partials/map_bits.html" import rank_pill, mod_pills with context %}
+{% macro col(key, label) -%}
+<a href="/map/{{ md5 }}?sort={{ key }}#attempts" data-sort="{{ key }}"
+   hx-get="/map/{{ md5 }}/attempts?sort={{ key }}" hx-target="#attempts" hx-swap="outerHTML">{{ label }}{% if sort == key %}<i aria-hidden="true"> ▼</i>{% endif %}</a>
+{%- endmacro %}
+{% macro sorted_by(key) %}{% if sort == key %} aria-sort="descending"{% endif %}{% endmacro %}
+<h2>Attempts</h2>
 {% if attempts %}
-<div class="tscroll"><table class="data">
+<p class="a-sum">{% if best %}<span>best <b>{{ best.accuracy | pct }}</b></span>{% endif %}
+  {% if relax_best %}<span title="Relax/Autopilot plays: the game taps, so they never count as your best">Relax best <b>{{ relax_best.accuracy | pct }}</b></span>{% endif %}
+  {% if avg_acc is not none %}<span>average <b>{{ avg_acc | pct }}</b></span>{% endif %}
+  {% if untrusted %}<span title="runs where the judgement here differs from the game's counts">untrusted <b class="warn">{{ untrusted }}</b></span>{% endif %}</p>
+<div class="tscroll"><table class="lb{{ ' long' if attempts | length > 10 }}">
   <thead>
     <tr>
-      <th>
-        <a href="/map/{{ md5 }}?sort=played_at" data-sort="played_at"
-           hx-get="/map/{{ md5 }}/attempts?sort=played_at" hx-target="#attempts"
-           hx-swap="outerHTML">when</a>
-      </th>
-      <th>mods</th>
-      <th class="num">
-        <a href="/map/{{ md5 }}?sort=accuracy" hx-get="/map/{{ md5 }}/attempts?sort=accuracy"
-           hx-target="#attempts" hx-swap="outerHTML">accuracy</a>
-      </th>
-      <th class="num">
-        <a href="/map/{{ md5 }}?sort=ur" hx-get="/map/{{ md5 }}/attempts?sort=ur"
-           hx-target="#attempts" hx-swap="outerHTML">UR</a>
-      </th>
-      <th class="num">misses</th>
-      <th class="num">combo</th>
-      <th>trust</th>
-      <th></th>
+      <th>#</th>
+      <th>rank</th>
+      <th class="num"{{ sorted_by('accuracy') }}>{{ col('accuracy', 'accuracy') }}</th>
+      <th class="num hide-s">combo</th>
+      <th class="num hide-s">300</th>
+      <th class="num">100</th>
+      <th class="num hide-s">50</th>
+      <th class="num">miss</th>
+      <th class="num"{{ sorted_by('ur') }}>{{ col('ur', 'UR') }}</th>
+      <th class="hide-s">mods</th>
+      <th{{ sorted_by('played_at') }}>{{ col('played_at', 'when') }}</th>
+      <th class="hide-s">trust</th>
+      <th class="hide-s"></th>
     </tr>
   </thead>
-  <tbody>
+  <tbody data-ss-list>
   {% for a in attempts %}
-    <tr class="{{ 'untrusted' if not a.trust_ok else '' }}">
-      <td>{{ a.when }}</td>
-      <td><span class="mods">{{ a.mod_string or '—' }}</span></td>
+    <tr class="{{ 'untrusted' if not a.trust_ok }}">
+      <td><a class="row{{ ' exp' if picked and a is sameas picked }}" href="/map/{{ md5 }}?run={{ a.run_id }}" data-ss-item="{{ a.run_id }}" data-ss-pick="{{ a.run_id }}"
+             {% if picked and a is sameas picked %}aria-current="true"{% endif %} aria-label="show attempt {{ a.no }}, {{ a.accuracy | pct }}"
+             data-run="{{ {'no': a.no, 'acc': (a.accuracy or 0) * 100, '300': a.counts['300'], '100': a.counts['100'], '50': a.counts['50'], 'miss': a.miss, 'combo': a.max_combo, 'letter': a.grade.letter, 'cls': 'rk-' ~ (a.grade.key or 'none') ~ (' silver' if a.grade.silver else '')} | tojson | forceescape }}">{{ a.no }}</a></td>
+      <td>{{ rank_pill(a.grade) }}</td>
       <td class="num">{{ a.accuracy | pct }}</td>
+      <td class="num hide-s">{{ a.max_combo }}x</td>
+      <td class="num j-300 hide-s">{{ a.counts['300'] if a.counts['300'] is not none else '–' }}</td>
+      <td class="num j-100">{{ a.counts['100'] if a.counts['100'] is not none else '–' }}</td>
+      <td class="num j-50 hide-s">{{ a.counts['50'] if a.counts['50'] is not none else '–' }}</td>
+      <td class="num j-miss">{{ a.miss }}</td>
       <td class="num">{{ a.ur | num(0) }}</td>
-      <td class="num {{ 'neg' if a.miss }}">{{ a.miss }}</td>
-      <td class="num">{{ a.max_combo }}</td>
-      <td>{% if a.trust_ok %}<span class="ok">ok</span>{% else %}<span class="bad" title="judgement differs from the game's counts">differs</span>{% endif %}</td>
-      <td class="num"><a class="open" href="/run/{{ a.run_id }}">open →</a></td>
+      <td class="hide-s">{{ mod_pills(a.mods) }}</td>
+      <td>{{ a.when[:10] }}<span class="hide-s"> {{ a.when[11:] }}</span></td>
+      <td class="hide-s">{% if a.trust_ok %}<span class="ok">ok</span>{% else %}<span class="bad" title="judgement differs from the game's counts">differs</span>{% endif %}</td>
+      <td class="num hide-s"><a class="open" href="/run/{{ a.run_id }}">open →</a></td>
     </tr>
   {% endfor %}
   </tbody>
 </table></div>
+{% if attempts | length > 10 %}<p class="more-rows"><a class="to-tab" href="/map/{{ md5 }}?tab=attempts" data-tab-go="attempts">all {{ attempts | length }} attempts →</a></p>{% endif %}
 {% else %}
 <p class="empty">No analysed attempts for this map yet.</p>
 {% endif %}
+{% if other_players %}<p class="fineprint">{{ other_players }} replay{{ "" if other_players == 1 else "s" }} by other players on this map {{ "is" if other_players == 1 else "are" }} not shown.</p>{% endif %}
 </section>

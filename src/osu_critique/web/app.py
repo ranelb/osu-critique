@@ -35,7 +35,7 @@ from .. import (__version__, annotations, answers, blacklist, coach,
                 collection_export, covers, critiques, dashboard, digest, filters,
                 index, labels, markdown, playqueue, recommend, scope, tags)
 from ..config import outdir as default_outdir
-from . import builder, collections_page, data, glossary, icons
+from . import builder, collections_page, data, glossary, icons, mapview
 
 ROOT = Path(__file__).parent
 STATIC = ROOT / "static"
@@ -897,19 +897,25 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
                       export_binary=export_mod.binary_path() is not None)
 
     @app.get("/map/{beatmap_md5}", response_class=HTMLResponse)
-    def map_page(request: Request, beatmap_md5: str, sort: str = "played_at"):
+    def map_page(request: Request, beatmap_md5: str, sort: str = "played_at",
+                 run: str = "", tab: str = "", open: str = "",
+                 queued: str = ""):
         with index.readonly(out) as conn:
             if conn is None:
                 return render("empty.html", request)
             page = data.map_page(conn, beatmap_md5, sort=sort,
                                   player=_pinned(conn))
+            if page is not None:
+                mapview.build(conn, page, run=run, tab=tab)
         if page is None:
             raise HTTPException(status_code=404, detail="no such beatmap")
         page["notes"] = annotations.for_map(out, beatmap_md5)
         blocked = blacklist.load(out)
         page["blocked_maps"] = set(blocked["maps"])
         page["blocked_sets"] = set(blocked["sets"])
-        page["toc"] = data.map_toc(page)
+        page["tabs"] = data.map_tabs(page)
+        page["open_note"] = open if open in ("ok", "no-id", "error") else ""
+        page["queued"] = queued
         page["in_queue"] = any(i["md5"] == beatmap_md5 for i in playqueue.load(out))
         return render("map.html", request, **page)
 
@@ -922,7 +928,7 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
                                   player=_pinned(conn))
         if page is None:
             raise HTTPException(status_code=404, detail="no such beatmap")
-        return render("partials/attempts.html", request, **page)
+        return render("partials/attempts.html", request, **mapview.decorate(page))
 
     @app.get("/run/{run_id}", response_class=HTMLResponse)
     def run_page(request: Request, run_id: str):
@@ -1376,7 +1382,7 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
         annotations.add(out, beatmap_md5, text, scope="map", t_map=t_map,
                         tags=_tags(tag))
         _sync_notes()
-        return _redirect(f"/map/{beatmap_md5}")
+        return _redirect(f"/map/{beatmap_md5}?tab=notes")
 
     @app.post("/run/{run_id}/annotations")
     def add_run_note(run_id: str, body: str = Form(""), t_map: str = Form(""),

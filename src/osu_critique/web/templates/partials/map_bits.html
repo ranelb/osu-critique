@@ -1,0 +1,22 @@
+{# Small pieces the map page repeats: grade, mods, a labelled bar, a panel that
+   belongs to some tabs. #}
+
+{# lazer's DrawableRank as a pill #}
+{% macro rank_pill(g) -%}
+<span class="rank rk-{{ g.key or 'none' }}{{ ' silver' if g.silver }}">{{ g.letter }}</span>
+{%- endmacro %}
+
+{% macro mod_pills(mods) -%}
+{% for m in mods %}<span class="mod mk-{{ m.kind }}">{{ m.name }}</span>{% endfor %}
+{%- endmacro %}
+
+{# AdvancedStats' row: name, bar, value #}
+{% macro bar(label, share, value, hi=False) -%}
+<div class="attr{{ ' hi' if hi }}"><span>{{ label }}</span><span class="b"><i style="width:{{ [[share * 100, 0] | max, 100] | min | round(1) }}%"></i></span><span class="av">{{ value }}</span></div>
+{%- endmacro %}
+
+{# which tabs show this panel; app.js:initTabs flips `hidden`, the server sets
+   it for the tab in the address #}
+{% macro in_tabs(names) -%}
+data-tab-in="{{ names }}"{% if tab not in names.split() %} hidden{% endif %}
+{%- endmacro %}

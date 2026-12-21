@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 
 from .. import timeutil
-from ..index import get_beatmap, get_run, map_sr, runs_for_map
+from ..index import get_beatmap, get_library_beatmap, get_run, map_sr, runs_for_map
 
 #: cards per /maps page (the pager does the rest; 800 covers is a phone-killer)
 MAPS_PER_PAGE = 60
@@ -180,12 +180,17 @@ def map_page(conn, md5: str, sort: str = "played_at",
     if player is not None:
         others = conn.execute("SELECT COUNT(*) FROM plays WHERE beatmap_md5 = ? "
                               "AND player IS NOT ?", (md5, player)).fetchone()[0]
-    if not attempts and bm_row is None and not others:
+    # ``beatmaps`` holds played maps only: one you never played is known from
+    # the library scan
+    lib = get_library_beatmap(conn, md5) if not attempts or bm_row is None else None
+    if not attempts and bm_row is None and lib is None and not others:
         return None
     beatmap = _row_dict(bm_row) if bm_row is not None else {
         "beatmap_md5": md5, "title": None, "artist": None, "version": None,
         "creator": None, "set_id": None, "metadata_missing": 1,
         "background": None, "beatmap_id": None, "mode": None, "map_path": None,
+        **({k: lib[k] for k in ("title", "artist", "version", "creator", "set_id",
+                                "beatmap_id", "mode")} if lib is not None else {}),
     }
     normal = [a for a in attempts if a.get("accuracy") is not None
               and not a.get("is_relax") and not a.get("failed")]
@@ -195,7 +200,8 @@ def map_page(conn, md5: str, sort: str = "played_at",
     relax_best = max(relax, key=lambda a: a["accuracy"], default=None)
     accs = [a["accuracy"] for a in normal]
     sr = map_sr(conn, md5)
-    status = attempts[0]["rank_status"] if attempts else None
+    status = attempts[0]["rank_status"] if attempts else (
+        lib["rank_status"] if lib is not None else None)
     page = {
         "beatmap": beatmap,
         "md5": md5,
@@ -224,7 +230,9 @@ def progress_plot(normal: list, w: int = 640, h: int = 180) -> dict | None:
 
     ``None`` below two attempts. The y range is padded to whole percent so the
     axis labels are round; the best attempt is flagged. ``first``/``latest``/
-    ``delta_pp`` give the first→latest change in percentage points.
+    ``delta_pp`` give the first→latest change in percentage points. ``xp`` is a
+    point's place in percent of the plot's width: the map page stretches the
+    spacing, never the drawing.
     """
     import math
 
@@ -248,7 +256,8 @@ def progress_plot(normal: list, w: int = 640, h: int = 180) -> dict | None:
 
     points = [{"x": round(x(i), 1), "y": round(y(v), 1), "acc": v,
                "run_id": seq[i].get("run_id"), "when": seq[i].get("when"),
-               "best": i == best_i, "mods": seq[i].get("mod_string")}
+               "best": i == best_i, "mods": seq[i].get("mod_string"),
+               "xp": round(100 * i / (n - 1), 2), "miss": seq[i].get("miss") or 0}
               for i, v in enumerate(accs)]
     step = max(1, (hi - lo) // 4)
     ticks = [{"y": round(y(v), 1), "label": f"{v}%"} for v in range(lo, hi + 1, step)]
@@ -416,16 +425,13 @@ def run_toc(page: dict) -> list:
     return entries
 
 
-def map_toc(page: dict) -> list:
+def map_tabs(page: dict) -> list:
+    """The map page's tabs (``mapview.TABS``), with the counts worth a glance."""
     notes = page.get("notes") or {}
-    entries = [{"id": "progress", "label": "progress"}] if page.get("progress") else []
-    entries += [{"id": "attempts", "label": "attempts",
-                "count": page.get("n_attempts") or 0}]
-    if page.get("cross_attempt"):
-        entries.append({"id": "cross", "label": "cross-attempt"})
-    entries.append({"id": "annotations", "label": "notes",
-                    "count": len(notes.get("map") or [])})
-    return entries
+    return [{"id": "overview", "label": "overview"},
+            {"id": "attempts", "label": "attempts", "count": page.get("n_attempts") or 0},
+            {"id": "patterns", "label": "patterns"},
+            {"id": "notes", "label": "notes", "count": len(notes.get("map") or [])}]
 
 
 # --------------------------------------------------------------- critique --
