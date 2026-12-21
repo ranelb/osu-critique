@@ -330,7 +330,8 @@ def run_page(conn, run_id: str) -> dict | None:
             report_sections = build_sections(metrics)
         except Exception:
             report_sections = []
-    beatmap = _row_dict(get_beatmap(conn, run["beatmap_md5"])) if run["beatmap_md5"] else None
+    found = get_beatmap(conn, run["beatmap_md5"]) if run["beatmap_md5"] else None
+    beatmap = _row_dict(found) if found is not None else None
     title = _title(beatmap) if beatmap else None
     if title and beatmap.get("version"):
         title = f"{title} [{beatmap['version']}]"
@@ -366,8 +367,6 @@ def run_page(conn, run_id: str) -> dict | None:
     }
 
 
-#: One rail entry per block a reader might want to jump to. The counts are what
-#: the block holds, never a metric that is already on the cards above.
 def _ordinal(n: int) -> str:
     if 10 <= n % 100 <= 20:
         return f"{n}th"
@@ -402,27 +401,6 @@ def run_neighbours(conn, run: dict) -> dict:
             out["rank_label"] = ("best" if out["rank"] == 1
                                  else f"{_ordinal(out['rank'])} best")
     return out
-
-
-def run_toc(page: dict) -> list:
-    notes = page.get("notes") or {}
-    entries = [{"id": "stats", "label": "summary"}]
-    if page.get("target"):
-        entries.append({"id": "target", "label": "what to work on"})
-    entries.append({"id": "chart", "label": "hit error"})
-    if page.get("boards", {}).get("misses"):
-        entries.append({"id": "boards", "label": "near-misses",
-                        "count": len(page["boards"]["misses"])})
-    if page.get("objects_available"):
-        entries.append({"id": "objects", "label": "every note",
-                        "count": page.get("n_interesting") or 0})
-    entries.append({"id": "critique", "label": "ask a model"})
-    if page.get("n_report_sections"):
-        entries.append({"id": "report", "label": "full text report",
-                        "count": page["n_report_sections"]})
-    n_notes = len(notes.get("map") or []) + len(notes.get("run") or [])
-    entries.append({"id": "annotations", "label": "notes", "count": n_notes})
-    return entries
 
 
 def map_tabs(page: dict) -> list:

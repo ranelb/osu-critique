@@ -1,0 +1,6 @@
+<dl class="r-stats">
+  {% for key, label in [('300', '300'), ('100', '100'), ('50', '50'), ('miss', 'miss'), ('combo', 'combo')] %}
+  {% set v = p.max_combo if key == 'combo' else (p.miss if key == 'miss' else p.counts[key]) %}
+  <div><dt>{{ label }}</dt><dd class="j-{{ key }}"><span data-roll="{{ key }}">{{ v if v is not none else '–' }}</span>{{ 'x' if key == 'combo' }}</dd></div>
+  {% endfor %}
+</dl>

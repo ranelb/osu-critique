@@ -179,9 +179,9 @@ def test_run_page_links_neighbours_and_ranks_the_run(web):
     assert f'href="/run/{run_id(web, "a3")}" rel="next"' in page
     assert "2nd best of 3 on this map" in page
     assert "retry in osu!" in page
-    rail = page.split('class="rail')[1].split("</nav>")[0]
-    for jargon in (">llm<", ">boards<", ">report<"):
-        assert jargon not in rail
+    tabs = page.split('data-tabs="tab"')[1].split("</nav>")[0]
+    for jargon in (">llm<", ">boards<"):
+        assert jargon not in tabs
     first = web.get(f"/run/{run_id(web, 'b1')}").text
     assert 'rel="prev"' not in first
 

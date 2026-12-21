@@ -918,7 +918,7 @@ def test_play_next_selection_script_is_wired(client):
     js = client.get("/static/app.js").text
     assert "function initSongSelect(root)" in js
     assert 'document.querySelectorAll("[data-ss]").forEach(initSongSelect)' in js
-    body = js[js.index("function makeMotion()"):js.index("/* --------------------------------------------------------------- init -- */")]
+    body = js[js.index("function makeMotion()"):js.index("/* ---------------------------------------------------------------- run -- */")]
     # selecting never navigates: it rewrites the address in place
     assert "history.replaceState" in body
     assert "location.assign" not in body and "location.href =" not in body

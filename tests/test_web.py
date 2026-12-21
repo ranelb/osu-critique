@@ -7,6 +7,7 @@ frontend server-rendered.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -778,16 +779,20 @@ def test_two_digests_at_once_are_refused(monkeypatch, tmp_path):
 
 # --------------------------------------------------------------- boards -----
 
-def test_run_page_has_a_collapsed_board_section(client):
+def _opening(page, id_):
+    """the opening tag of the block with this id"""
+    return re.search(rf'<[a-z]+ [^>]*\bid="{id_}"[^>]*>', page)[0]
+
+
+def test_run_page_has_a_board_section_in_the_misses_tab(client):
     page = client.get("/run/" + "2" * 32).text
-    assert '<details class="panel fold" id="boards">' in page
+    opening = _opening(page, "boards")
+    assert 'data-tab-in="misses"' in opening and opening.endswith(" hidden>")
     assert "Where it went wrong" in page
     assert 'id="boards-data"' in page
     assert 'id="miss-boards"' in page
     assert "closest 0.25r" in page or "near-miss" in page
-    # collapsed by default: the details tag must not carry `open`
-    section = page.split('<details class="panel fold" id="boards">')[1].split(">")[0]
-    assert "open" not in section
+    assert " hidden" not in _opening(client.get(f"/run/{'2' * 32}?tab=misses").text, "boards")
 
 
 # ------------------------------------------------- deterministic report -----
@@ -805,26 +810,26 @@ def test_the_report_renders_as_cards_not_a_text_blob(client):
 
 # ------------------------------------------------------- rail and folds ----
 
-def test_every_rail_entry_points_at_a_block_that_exists(client):
+def test_every_tab_has_a_panel_and_every_block_is_in_one(client):
     page = client.get("/run/" + "2" * 32).text
-    assert 'class="rail"' in page
-    assert 'aria-label="this run"' in page
+    tabs = re.findall(r'data-tab="(\w+)"', page)
+    panels = re.findall(r'data-tab-in="([^"]+)"', page)
+    assert tabs == ["overview", "misses", "answer", "report", "notes"]
+    assert {t for p in panels for t in p.split()} == set(tabs)
     for anchor in ("stats", "chart", "boards", "objects", "report",
                    "critique", "annotations"):
-        assert f'data-spy="{anchor}"' in page
         assert f'id="{anchor}"' in page
-    # the rail comes before the content it links to
-    assert page.index('class="rail"') < page.index('id="stats"')
+    # the tabs come before the content they switch
+    assert page.index('data-tabs="tab"') < page.index('id="stats"')
 
 
-def test_heavy_blocks_start_collapsed(client):
+def test_heavy_blocks_start_out_of_the_way(client):
     page = client.get("/run/" + "2" * 32).text
-    for block in ("objects", "report", "annotations"):
-        opening = page.split(f'<details class="panel fold" id="{block}"')[1].split(">")[0]
-        assert "open" not in opening, block
-    # nothing stored to read, so the llm fold stays shut and only links out
-    opening = page.split('<details class="panel fold" id="critique"')[1].split(">")[0]
-    assert "open" not in opening
+    for block in ("objects", "report", "critique", "annotations"):
+        assert _opening(page, block).endswith(" hidden>"), block
+    # and the object table stays shut inside its tab
+    opening = _opening(page, "objects")
+    assert opening.startswith("<details") and " open" not in opening
 
 
 def test_peeks_name_the_rule_not_a_number_from_the_cards(client):
@@ -848,7 +853,7 @@ def test_the_report_count_matches_the_cards_rendered(client):
 
     page = client.get("/run/" + "2" * 32).text
     cards = page.count('<article class="rsection')
-    stated = re.search(r"<span class=\"peek\">(\d+) sections?", page)
+    stated = re.search(r"<small>(\d+) sections? of tables", page)
     assert stated is not None
     assert int(stated.group(1)) == cards
 

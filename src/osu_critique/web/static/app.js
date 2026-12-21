@@ -1,4 +1,4 @@
-/* osu-critique web — the only JavaScript: two charts and one lazy table.
+/* osu-critique web — the only JavaScript: canvases, one lazy table, and what moves.
    Everything else is server-rendered. No build step, no framework. */
 (function () {
   "use strict";
@@ -17,97 +17,168 @@
     return m + ":" + (s < 10 ? "0" : "") + s.toFixed(1);
   }
 
+  /* object times are in the replay's clock; the page shows the map's, like the
+     notes do (they differ on DT and HT) */
+  function mapTime(ms, scale) {
+    return mmss(ms == null ? null : ms / (scale || 1));
+  }
+
   function fmt(value, digits) {
     return value == null ? "—" : Number(value).toFixed(digits);
   }
 
   /* ---------------------------------------------------------- hit error -- */
 
-  function fitCanvas(canvas) {
-    const dpr = window.devicePixelRatio || 1;
-    const width = canvas.clientWidth || canvas.parentElement.clientWidth;
-    const height = Number(canvas.getAttribute("height")) || 220;
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
-    canvas.style.height = height + "px";
-    const ctx = canvas.getContext("2d");
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    return { ctx: ctx, w: width, h: height };
+  /* The page's own ramp (style.css), so a canvas never drifts from it. */
+  const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+  /* Draws whenever the canvas gets a width: on a resize, and when its tab is
+     opened. The backing store is in device pixels, so nothing is stretched.
+     `ratio` is height / width; without it the height attribute rules. */
+  function onWidth(canvas, ratio, draw) {
+    let width = 0;
+    const fit = () => {
+      if (!canvas.clientWidth) return;
+      width = canvas.clientWidth;
+      const dpr = window.devicePixelRatio || 1;
+      const height = ratio ? width * ratio : Number(canvas.dataset.h);
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      canvas.style.height = `${height}px`;
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      draw(ctx, width, height);
+    };
+    if (!ratio && !canvas.dataset.h) canvas.dataset.h = canvas.getAttribute("height");
+    new ResizeObserver(() => { if (canvas.clientWidth !== width) fit(); }).observe(canvas);
+    fit();
+    return fit;
   }
 
-  function drawHitError(canvas, rows) {
-    const { ctx, w, h } = fitCanvas(canvas);
-    const pad = { l: 46, r: 12, t: 12, b: 26 };
-    const w300 = Number(canvas.dataset.w300) || 25;
-    const w100 = Number(canvas.dataset.w100) || 66;
-    const w50 = Number(canvas.dataset.w50) || 108;
-    const points = rows.filter((r) => r.error_ms != null);
-    // a miss has no hit error; it is drawn as a red tick along the top edge
-    const misses = rows.filter((r) => r.result === "miss" && r.t != null);
-    if (!points.length && !misses.length) return;
-    const times = points.concat(misses).map((r) => r.t);
+  /* lazer eases its hit distribution over 300 ms OutQuint
+     (HitEventTimingDistributionGraph.cs:352): here every dot glides from its
+     place in one attempt to its place in the next. */
+  const CHART_MS = 300;
 
-    const tMin = Math.min(...times);
-    const tMax = Math.max(...times);
-    const span = Math.max(1, tMax - tMin);
-    const limit = Math.max(w50 * 1.25, ...points.map((r) => Math.abs(r.error_ms)));
-    pad.t = 22;   // room for the miss ticks and the unit
+  function hitChart(canvas) {
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let now = null;      // what is drawn, in fractions of the plot
+    let frame = null;
+    const refit = onWidth(canvas, 0, (ctx, w, h) => { if (now) paint(ctx, w, h); });
 
-    const x = (t) => pad.l + ((t - tMin) / span) * (w - pad.l - pad.r);
-    const y = (e) => pad.t + ((limit - e) / (2 * limit)) * (h - pad.t - pad.b);
-
-    ctx.clearRect(0, 0, w, h);
-    ctx.font = "11px 'JetBrains Mono', ui-monospace, monospace";
-    ctx.textBaseline = "middle";
-
-    // window bands (300 tightest, 50 widest)
-    [[w50, "#ed2d3f12"], [w100, "#ffcc220f"], [w300, "#66ccff10"]].forEach(([band, fill]) => {
-      ctx.fillStyle = fill;
-      ctx.fillRect(pad.l, y(band), w - pad.l - pad.r, y(-band) - y(band));
-    });
-    ctx.strokeStyle = "#3a3155";
-    ctx.beginPath();
-    ctx.moveTo(pad.l, y(0));
-    ctx.lineTo(w - pad.r, y(0));
-    ctx.stroke();
-
-    // y labels
-    ctx.fillStyle = "#6f6588";
-    ctx.textAlign = "right";
-    [limit, limit / 2, 0, -limit / 2, -limit].forEach((v) => {
-      ctx.fillText((v > 0 ? "+" : "") + v.toFixed(0), pad.l - 6, y(v));
-    });
-    ctx.textAlign = "left";
-    ctx.fillText("ms", 4, 8);
-    if (misses.length) {
-      ctx.fillStyle = COLOR.miss || "#ed2d3f";
-      ctx.fillText(`miss ×${misses.length}`, pad.l + 4, 8);
-      ctx.strokeStyle = COLOR.miss || "#ed2d3f";
-      ctx.lineWidth = 2;
-      misses.forEach((r) => {
-        ctx.beginPath();
-        ctx.moveTo(x(r.t), pad.t - 8);
-        ctx.lineTo(x(r.t), pad.t - 1);
-        ctx.stroke();
-      });
-      ctx.lineWidth = 1;
-      ctx.fillStyle = "#6f6588";
+    function layout(rows, scale) {
+      const num = (k, d) => Number(canvas.dataset[k]) || d;
+      const bands = [num("w50", 108), num("w100", 66), num("w300", 25)];
+      const hits = rows.filter((r) => r.error_ms != null && r.t != null);
+      // a miss has no hit error; it is drawn as a red tick along the top edge
+      const missed = rows.filter((r) => r.result === "miss" && r.t != null);
+      if (!hits.length && !missed.length) return null;
+      let lo = Infinity, hi = -Infinity, limit = bands[0] * 1.25;
+      hits.concat(missed).forEach((r) => { lo = Math.min(lo, r.t); hi = Math.max(hi, r.t); });
+      hits.forEach((r) => { limit = Math.max(limit, Math.abs(r.error_ms)); });
+      const span = Math.max(1, hi - lo);
+      const at = (t) => (t - lo) / span;
+      const marks = new Map();
+      hits.forEach((r) => marks.set(r.i, { x: at(r.t), y: 0.5 - r.error_ms / (2 * limit), a: 1, kind: r.result }));
+      const ticks = new Map(missed.map((r) => [r.i, { x: at(r.t), y: 0, a: 1 }]));
+      let hot = null;
+      if (canvas.dataset.hot) {
+        const [first, last] = canvas.dataset.hot.split("-").map(Number);
+        const inside = rows.filter((r) => r.i >= first && r.i <= last && r.t != null);
+        if (inside.length) hot = [at(inside[0].t) - 0.004, at(inside[inside.length - 1].t) + 0.004];
+      }
+      return { marks, ticks, hot, hotA: hot ? 1 : 0, limit, misses: missed.length,
+               bands: bands.map((b) => b / limit),
+               times: [0, 0.5, 1].map((f) => mapTime(lo + span * f, scale)) };
     }
-    // x labels: pin the ends to their edges so the first and last are not
-    // half-clipped by the canvas
-    [0, 0.5, 1].forEach((f) => {
-      ctx.textAlign = f === 0 ? "left" : f === 1 ? "right" : "center";
-      ctx.fillText(mmss(tMin + span * f), pad.l + (w - pad.l - pad.r) * f, h - 12);
-    });
 
-    points.forEach((r) => {
-      ctx.fillStyle = COLOR[r.result] || "#a196ba";
-      ctx.globalAlpha = r.result === "300" ? 0.6 : 0.95;
-      ctx.beginPath();
-      ctx.arc(x(r.t), y(r.error_ms), r.result === "300" ? 1.8 : 2.8, 0, Math.PI * 2);
-      ctx.fill();
-    });
-    ctx.globalAlpha = 1;
+    const mix = (a, b, k) => a + (b - a) * k;
+    function blend(from, to, k) {
+      const both = (a, b) => {
+        const out = new Map();
+        b.forEach((m, i) => {
+          const o = a.get(i);
+          out.set(i, o ? { x: mix(o.x, m.x, k), y: mix(o.y, m.y, k), a: mix(o.a, 1, k), kind: m.kind } : { ...m, a: k });
+        });
+        a.forEach((o, i) => { if (!b.has(i) && o.a * (1 - k) > 0.02) out.set(i, { ...o, a: o.a * (1 - k) }); });
+        return out;
+      };
+      const hot = from.hot && to.hot ? to.hot.map((v, i) => mix(from.hot[i], v, k)) : to.hot || from.hot;
+      return { ...to, marks: both(from.marks, to.marks), ticks: both(from.ticks, to.ticks), hot,
+               hotA: mix(from.hotA, to.hot ? 1 : 0, k),
+               bands: to.bands.map((b, i) => mix(from.bands[i], b, k)) };
+    }
+
+    function paint(ctx, w, h) {
+      const pad = { l: 40, r: 10, t: 24, b: 24 };
+      const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+      const x = (f) => pad.l + f * pw, y = (f) => pad.t + f * ph;
+      const text = token("--light2");
+      ctx.clearRect(0, 0, w, h);
+      ctx.font = `12px ${token("--sans") || "sans-serif"}`;
+      ctx.textBaseline = "middle";
+      if (now.hot && now.hotA > 0) {
+        ctx.globalAlpha = now.hotA;
+        ctx.fillStyle = "#ffffff14";
+        const left = Math.max(0, now.hot[0]);
+        ctx.fillRect(x(left), pad.t - 12, (Math.min(1, now.hot[1]) - left) * pw, ph + 12);
+        ctx.globalAlpha = 1;
+      }
+      // window bands (300 tightest, 50 widest)
+      ["#ffcc2212", "#88b3001a", "#66ccff1c"].forEach((fill, i) => {
+        ctx.fillStyle = fill;
+        ctx.fillRect(pad.l, y(0.5 - now.bands[i] / 2), pw, now.bands[i] * ph);
+      });
+      ctx.fillStyle = token("--background2");
+      ctx.fillRect(pad.l, Math.round(y(0.5)), pw, 1);
+
+      ctx.fillStyle = text;
+      ctx.textAlign = "right";
+      [1, 0.5, 0, -0.5, -1].forEach((f) => {
+        const v = Math.round(now.limit * f);
+        ctx.fillText(`${v > 0 ? "+" : ""}${v}`.replace("-", "\u2212"), pad.l - 6, y(0.5 - f / 2));
+      });
+      ctx.fillText("ms", pad.l - 6, 8);
+      // the ends are pinned to their edges, or half of them would be cut off
+      now.times.forEach((label, i) => {
+        ctx.textAlign = ["left", "center", "right"][i];
+        ctx.fillText(label, x(i / 2), h - 9);
+      });
+      ctx.fillStyle = COLOR.miss;
+      now.ticks.forEach((m) => {
+        ctx.globalAlpha = m.a;
+        ctx.fillRect(x(m.x) - 1, pad.t - 12, 2, 9);
+      });
+      now.marks.forEach((m) => {
+        ctx.fillStyle = COLOR[m.kind] || text;
+        ctx.globalAlpha = m.a * (m.kind === "300" ? 0.6 : 0.95);
+        ctx.beginPath();
+        ctx.arc(x(m.x), y(m.y), m.kind === "300" ? 1.8 : 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.globalAlpha = 1;
+    }
+
+    return function show(rows, scale) {
+      cancelAnimationFrame(frame);
+      const to = layout(rows, scale);
+      if (!to) {
+        now = null;
+        canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+        return;
+      }
+      const from = now;
+      if (!from || still.matches || !canvas.clientWidth) { now = to; refit(); return; }
+      const start = performance.now();
+      const tick = (t) => {
+        const k = Math.min(1, Math.max(0, t - start) / CHART_MS);
+        now = k === 1 ? to : blend(from, to, outQuint(k));
+        const ctx = canvas.getContext("2d");
+        paint(ctx, canvas.clientWidth, Number(canvas.dataset.h));
+        if (k < 1) frame = requestAnimationFrame(tick);
+      };
+      frame = requestAnimationFrame(tick);
+    };
   }
 
   /* ------------------------------------------------------ object table --- */
@@ -121,7 +192,7 @@
     ["key", "key", 0], ["cursor_speed", "speed", 2],
   ];
 
-  function buildTable(host, rows) {
+  function buildTable(host, rows, scale) {
     const table = document.createElement("table");
     table.className = "data tight";
     const thead = document.createElement("thead");
@@ -144,7 +215,7 @@
         const td = document.createElement("td");
         if (digits) td.className = "num";
         let value = r[key];
-        if (key === "t") value = mmss(value);
+        if (key === "t") value = mapTime(value, scale);
         else if (typeof value === "number") value = fmt(value, digits);
         td.textContent = value == null ? "—" : String(value);
         tr.appendChild(td);
@@ -174,17 +245,14 @@
     return objectDocs.get(runId);
   }
 
-  async function loadAllObjects(runId, host, button) {
-    if (button) { button.disabled = true; button.textContent = "loading…"; }
+  async function loadAllObjects(runId, host, scale) {
     host.replaceChildren(Object.assign(document.createElement("p"),
       { className: "muted", textContent: "loading the object table…" }));
     try {
       const doc = await loadObjects(runId);
-      buildTable(host, doc.objects || []);
-      if (button) button.remove();
+      buildTable(host, doc.objects || [], scale);
     } catch (err) {
       const msg = "could not load the objects (" + err.message + ")";
-      if (button) { button.disabled = false; button.textContent = msg; }
       host.replaceChildren(Object.assign(document.createElement("p"),
         { className: "muted", textContent: msg }));
     }
@@ -290,16 +358,10 @@
       clear.addEventListener("click", () => {
         hidden.value = "";
         label.classList.remove("stamped");
+        show();
       });
     }
 
-    // clicking an object row parks the playhead there (row clock -> slider)
-    document.querySelectorAll(".obj-row[data-t]").forEach((row) => {
-      row.addEventListener("click", () => {
-        slider.value = row.dataset.t;
-        show();
-      });
-    });
     show();
   }
 
@@ -308,15 +370,13 @@
   const BOARD_W = 512;
   const BOARD_H = 384;
 
-  function drawBoard(canvas, board, radius) {
-    const ctx = canvas.getContext("2d");
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = "#0c0f16";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  function drawBoard(ctx, w, h, board, radius) {
+    ctx.save();
+    ctx.fillStyle = token("--background6");
+    ctx.fillRect(0, 0, w, h);
 
     const chain = board.chain || [];
-    if (!chain.length) return;
+    if (!chain.length) { ctx.restore(); return; }
     const r = Math.max(8, radius || 40);
 
     // zoom to the five-note window: at full playfield scale the chain is a few
@@ -337,17 +397,16 @@
         else { minY = mid - half; maxY = mid + half; }
       }
     }
-    const sx = canvas.width / (maxX - minX);
-    const sy = canvas.height / (maxY - minY);
-    const scale = Math.min(sx, sy);
-    const offX = (canvas.width - (maxX - minX) * scale) / 2;
-    const offY = (canvas.height - (maxY - minY) * scale) / 2;
-    ctx.setTransform(scale, 0, 0, scale, offX - minX * scale, offY - minY * scale);
+    const scale = Math.min(w / (maxX - minX), h / (maxY - minY));
+    const line = (px) => px / scale;  // strokes keep their width at any zoom
+    ctx.translate((w - (maxX - minX) * scale) / 2 - minX * scale,
+                  (h - (maxY - minY) * scale) / 2 - minY * scale);
+    ctx.scale(scale, scale);
 
     // the path the hand had to travel
-    ctx.strokeStyle = "#ffffff2b";
-    ctx.lineWidth = 2 / scale;
-    ctx.setLineDash([9 / scale, 7 / scale]);
+    ctx.strokeStyle = token("--light4");
+    ctx.lineWidth = line(1.5);
+    ctx.setLineDash([line(5), line(4)]);
     ctx.beginPath();
     chain.forEach((c, i) => (i ? ctx.lineTo(c.x, c.y) : ctx.moveTo(c.x, c.y)));
     ctx.stroke();
@@ -357,49 +416,49 @@
       const miss = c.i === board.i;
       ctx.beginPath();
       ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
-      ctx.fillStyle = miss ? "#ff5f6d3d" : "#ff66aa10";
+      ctx.fillStyle = miss ? "#ed2d3f3d" : "#66ccff14";
       ctx.fill();
-      ctx.lineWidth = miss ? 3.5 : 2;
-      ctx.strokeStyle = miss ? "#ff5f6d" : "#ff66aa77";
+      ctx.lineWidth = line(miss ? 2.5 : 1.5);
+      ctx.strokeStyle = miss ? "#ff6b78" : token("--light2");
       ctx.stroke();
       if (c.kind === "Slider") {
         ctx.beginPath();
-        ctx.arc(c.x, c.y, r + 6, 0, Math.PI * 2);
-        ctx.strokeStyle = "#ffffff14";
-        ctx.lineWidth = 1.5;
+        ctx.arc(c.x, c.y, r + line(4), 0, Math.PI * 2);
+        ctx.strokeStyle = token("--background1");
+        ctx.lineWidth = line(1.5);
         ctx.stroke();
       }
       if (miss) {
         // a double ring so the miss reads at a glance even in a small card
         ctx.beginPath();
         ctx.arc(c.x, c.y, r * 0.42, 0, Math.PI * 2);
-        ctx.strokeStyle = "#ff5f6d";
-        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = "#ff6b78";
+        ctx.lineWidth = line(2);
         ctx.stroke();
       }
     });
+    ctx.restore();
   }
 
-  function drawHeat(canvas, heat) {
-    const ctx = canvas.getContext("2d");
-    const s = canvas.width / BOARD_W;
-    ctx.setTransform(s, 0, 0, s, 0, 0);
-    ctx.clearRect(0, 0, BOARD_W, BOARD_H);
-    ctx.fillStyle = "#0c0f16";
-    ctx.fillRect(0, 0, BOARD_W, BOARD_H);
-    ctx.strokeStyle = "#242c3d";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(1, 1, BOARD_W - 2, BOARD_H - 2);
+  function drawHeat(ctx, w, h, heat) {
+    ctx.save();
+    ctx.fillStyle = token("--background6");
+    ctx.fillRect(0, 0, w, h);
+    // inset, so a miss on the edge of the playfield is drawn whole
+    const edge = 18;
+    ctx.scale(w / (BOARD_W + 2 * edge), h / (BOARD_H + 2 * edge));
+    ctx.translate(edge, edge);
     heat.forEach((p) => {
       const near = p.closest_r != null ? Math.max(0, 1 - p.closest_r / 3) : 0.3;
       ctx.beginPath();
       ctx.arc(p.x, p.y, 7 + near * 9, 0, Math.PI * 2);
-      ctx.fillStyle = "rgb(255,95,109," + (0.25 + near * 0.55).toFixed(2) + ")";
+      ctx.fillStyle = "rgb(255,107,120," + (0.3 + near * 0.55).toFixed(2) + ")";
       ctx.fill();
     });
+    ctx.restore();
   }
 
-  function initBoards() {
+  function initBoards(scale) {
     const data = document.getElementById("boards-data");
     if (!data) return;
     let boards;
@@ -407,35 +466,31 @@
 
     const host = document.getElementById("miss-boards");
     if (host) {
-      (boards.misses || []).forEach((board, idx) => {
+      host.replaceChildren(...(boards.misses || []).map((board) => {
         const fig = document.createElement("figure");
         fig.className = "board-fig";
         const canvas = document.createElement("canvas");
         canvas.className = "board";
-        canvas.width = BOARD_W;
-        canvas.height = BOARD_H;
-        fig.appendChild(canvas);
         const cap = document.createElement("figcaption");
         const when = document.createElement("span");
         when.className = "chip";
-        when.textContent = mmss(board.t);
-        cap.appendChild(when);
+        when.textContent = mapTime(board.t, scale);
         const detail = document.createElement("span");
-        detail.className = "muted";
-        detail.textContent =
-          " closest " + fmt(board.closest_r, 2) + "r" +
+        detail.textContent = "closest " + fmt(board.closest_r, 2) +
           (board.turn_deg != null ? " · turn " + fmt(board.turn_deg, 0) + "°" : "") +
           (board.press_ms != null ? " · press " + fmt(board.press_ms, 0) + " ms" : "");
-        cap.appendChild(detail);
-        fig.appendChild(cap);
-        host.appendChild(fig);
-        drawBoard(canvas, board, boards.radius);
-      });
+        cap.append(when, detail);
+        fig.append(canvas, cap);
+        canvas.setAttribute("role", "img");
+        canvas.setAttribute("aria-label", `the miss at ${when.textContent} and the notes around it`);
+        onWidth(canvas, BOARD_H / BOARD_W, (ctx, w, h) => drawBoard(ctx, w, h, board, boards.radius));
+        return fig;
+      }));
     }
 
-    const heatCanvas = document.getElementById("miss-heat");
-    if (heatCanvas && boards.heat && boards.heat.length) {
-      drawHeat(heatCanvas, boards.heat);
+    const heat = document.getElementById("miss-heat");
+    if (heat && boards.heat && boards.heat.length) {
+      onWidth(heat, BOARD_H / BOARD_W, (ctx, w, h) => drawHeat(ctx, w, h, boards.heat));
     }
   }
 
@@ -473,7 +528,7 @@
     const label = button.textContent;
 
     const showText = () => {
-      const fold = button.closest("details");
+      const fold = button.closest("details, .panel");
       if (!fold) return;
       let pre = fold.querySelector("#report-copy");
       if (!pre) {
@@ -1206,6 +1261,11 @@
     document.body.addEventListener("htmx:beforeSwap", (ev) => {
       const target = ev.detail.target;
       if (ev.detail.xhr.status >= 400) return;
+      // an answer about a run that is no longer the one shown
+      if (root.dataset.runId && !ev.detail.xhr.responseURL.includes(root.dataset.runId)) {
+        ev.detail.shouldSwap = false;
+        return;
+      }
       const table = target.id === "attempts" && target.querySelector(".lb");
       if (table) sorted(ev, table);
       if (target.id === "note-list") before = tops(target);
@@ -1236,16 +1296,293 @@
                       { duration: SS.rowOut, easing: OUT_QUINT, fill: "forwards" }).onfinish = () => ghost.remove();
       });
     });
-    const form = root.querySelector("[data-live-form]");
-    if (!form) return;
-    form.addEventListener("htmx:afterRequest", (ev) => {
-      if (ev.target !== form) return;
+    root.addEventListener("htmx:afterRequest", (ev) => {
+      const form = ev.target;
+      if (!form.matches("[data-live-form]")) return;
       const xhr = ev.detail.xhr;
       const msg = form.querySelector(".form-msg");
       msg.textContent = ev.detail.successful ? "" : (xhr.status === 400
         ? "Not saved: check the time, like 2:14.312." : "Not saved: the server did not answer.");
-      if (ev.detail.successful) form.reset();
+      if (!ev.detail.successful) return;
+      form.reset();
+      const stamp = form.querySelector("#clear-stamp");
+      if (stamp) stamp.click();   // reset() leaves hidden fields alone
     });
+  }
+
+  /* ---------------------------------------------------------------- run -- */
+
+  /* The run page switches between attempts in place. The strip carries what the
+     results panel rolls to; the rest is the other run's own page, fetched and
+     exchanged block by block (`data-live`). A failed fetch is a normal visit.
+     Old content leaves in 150 ms and the new comes in over 250 OutQuint
+     (StatisticsPanel.cs:98, :201), held back until the old is mostly gone, so
+     two texts are never readable on top of each other; blocks take their new height in 400
+     (Panel.cs:34). */
+  const LIVE = { out: 150, wait: 50, in: 250, size: 400, gap: 18 };
+
+  function initRun(runEl) {
+    const { still } = makeMotion();
+    const roll = resultPanel(document.getElementById("result"), runEl);
+    const strip = document.getElementById("strip");
+    const pages = new Map();   // run id -> its parsed page
+    const sizing = new Map();  // block -> its height animation
+    let shown = runEl.dataset.runId;
+    let chart = null;          // { canvas, show }
+
+    const scale = () => Number(runEl.dataset.rowsScale) || 1;
+    const live = (root) => new Map(Array.from(root.querySelectorAll("[data-live]")).map((el) => [el.dataset.live, el]));
+
+    /* bind what is inside one block; again after its content was exchanged */
+    function wire(key) {
+      if (key === "chart") {
+        const canvas = document.getElementById("hiterror");
+        if (!canvas) { chart = null; return; }
+        if (!chart || chart.canvas !== canvas) chart = { canvas, show: hitChart(canvas) };
+        const id = runEl.dataset.runId;
+        loadObjects(id)
+          .then((doc) => { if (runEl.dataset.runId === id && chart) chart.show(doc.objects || [], scale()); })
+          .catch(() => {});
+      } else if (key === "boards") initBoards(scale());
+      else if (key === "annotations") initAnnotations(runEl);
+      else if (key === "report") initCopy();
+    }
+
+    function page(id) {
+      if (!pages.has(id)) {
+        pages.set(id, fetch(`/run/${encodeURIComponent(id)}`).then((res) => {
+          if (!res.ok) throw new Error(res.status);
+          return res.text();
+        }).then((html) => new DOMParser().parseFromString(html, "text/html"))
+          .catch((err) => { pages.delete(id); throw err; }));
+      }
+      return pages.get(id);
+    }
+
+    const bare = (el) => {  // out of the page's way while it fades
+      el.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id"));
+      el.inert = true;
+    };
+
+    /* same block, new content; the chart keeps its canvas so the dots can move */
+    function exchange(old, next) {
+      old.querySelectorAll(":scope > .live-ghost").forEach((el) => el.remove());
+      if (next.hasAttribute("style")) old.setAttribute("style", next.getAttribute("style"));
+      const fresh = document.importNode(next, true);
+      const mine = old.querySelector("#hiterror");
+      const theirs = fresh.querySelector("#hiterror");
+      // a heading is the same on both pages: it stays, and the content leaves
+      // from below it
+      const title = ":scope > summary, :scope > h2";
+      const head = old.querySelector(title);
+      if (head) {
+        head.replaceChildren(...fresh.querySelector(title).childNodes);
+        fresh.querySelector(title).remove();
+      }
+      const olds = Array.from(old.childNodes).filter((n) => n !== head);
+      const opened = Array.from(old.querySelectorAll("details")).filter((d) => d.open)
+        .map((d) => d.querySelector("summary").textContent.trim());
+      const first = olds.find((n) => n.nodeType === 1 && n !== mine);
+      const lead = olds.find((n) => n.nodeType === 1);
+      const top = lead ? lead.offsetTop - parseFloat(getComputedStyle(lead).marginTop) : 0;
+      const from = first ? Number(getComputedStyle(first).opacity) : 1;
+      const ghost = document.createElement("div");
+      ghost.className = `${old.className} live-ghost`;
+      const inline = getComputedStyle(old).display === "inline";
+      if (mine && theirs) {
+        const space = document.createElement("div");
+        space.style.height = `${mine.offsetHeight}px`;
+        ["w300", "w100", "w50", "hot"].forEach((k) => {
+          if (theirs.dataset[k] === undefined) delete mine.dataset[k];
+          else mine.dataset[k] = theirs.dataset[k];
+        });
+        mine.replaceWith(space);
+        theirs.replaceWith(mine);
+        olds[olds.indexOf(mine)] = space;
+      }
+      ghost.append(...olds);
+      old.append(...fresh.childNodes);
+      fresh.remove();
+      old.querySelectorAll("details").forEach((d) => {
+        if (opened.includes(d.querySelector("summary").textContent.trim())) d.open = true;
+      });
+      Array.from(old.children).forEach((el) => {
+        if (el === head || el === mine) return;
+        el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: LIVE.in, delay: LIVE.wait, fill: "backwards", easing: OUT_QUINT });
+      });
+      if (!inline && old.offsetHeight) {
+        bare(ghost);
+        if (head) { ghost.style.paddingTop = "0"; ghost.style.top = `${top}px`; }
+        old.append(ghost);
+        ghost.animate([{ opacity: from }, { opacity: 0 }], { duration: LIVE.out, easing: OUT_QUINT, fill: "forwards" })
+          .onfinish = () => ghost.remove();
+      }
+      if (window.htmx) window.htmx.process(old);
+    }
+
+    /* a block only one of the two runs has opens or closes */
+    function fold(el, open) {
+      const top = el.closest("[data-live-list]").dataset.liveList === "top";
+      const gone = { opacity: 0 };
+      const here = { opacity: getComputedStyle(el).opacity };
+      if (!still.matches) {
+        const cs = getComputedStyle(el);
+        Object.assign(gone, { height: "0px", paddingTop: "0px", paddingBottom: "0px", marginTop: top ? "0px" : `-${LIVE.gap}px` });
+        Object.assign(here, { height: `${el.offsetHeight}px`, paddingTop: cs.paddingTop, paddingBottom: cs.paddingBottom, marginTop: cs.marginTop });
+      }
+      el.classList.add("sizing");
+      return el.animate(open ? [gone, here] : [here, gone], { duration: LIVE.size, easing: OUT_QUINT });
+    }
+
+    function apply(doc, id) {
+      const next = doc.querySelector("article.run");
+      const theirs = live(doc);
+      const mine = live(document);
+      const heights = new Map();
+      mine.forEach((el) => { if (el.classList.contains("panel")) heights.set(el, el.offsetHeight); });
+      sizing.forEach((anim) => anim.cancel());
+      sizing.clear();
+
+      const form = document.getElementById("note-form");
+      const draft = form && ["body", "tag", "t_map"].map((n) => form.elements[n].value)
+        .concat(form.elements.scope.checked, document.getElementById("playhead").value);
+
+      runEl.dataset.runId = id;
+      runEl.dataset.rowsScale = next.dataset.rowsScale;
+      const changed = [];
+      const strips = (el) => el.innerHTML.replace(/\s+/g, " ");
+      theirs.forEach((el, key) => {
+        const old = mine.get(key);
+        if (old && strips(old) !== strips(el)) { exchange(old, el); changed.push(key); }
+      });
+      runEl.querySelectorAll("[data-live-list]").forEach((list) => {
+        const want = doc.querySelector(`[data-live-list="${list.dataset.liveList}"]`);
+        let after = null;
+        Array.from(want.children).forEach((el) => {
+          let el2 = mine.get(el.dataset.live);
+          if (!el2) {
+            el2 = document.importNode(el, true);
+            if (after) after.after(el2); else list.prepend(el2);
+            fold(el2, true).onfinish = () => el2.classList.remove("sizing");
+          }
+          after = el2;
+        });
+        Array.from(list.children).forEach((el) => {
+          if (!el.dataset.live || theirs.has(el.dataset.live)) return;
+          el.removeAttribute("data-live");
+          el.removeAttribute("id");
+          bare(el);
+          fold(el, false).onfinish = () => el.remove();
+        });
+      });
+      if (!changed.includes("chart")) changed.push("chart");
+      changed.forEach(wire);
+      if (form) {
+        // a half-written note is the reader's, not the run's
+        const now = document.getElementById("note-form");
+        ["body", "tag", "t_map"].forEach((n, i) => { now.elements[n].value = draft[i]; });
+        now.elements.scope.checked = draft[3];
+        const head = document.getElementById("playhead");
+        head.value = draft[4];
+        head.dispatchEvent(new Event("input"));
+        document.getElementById("playhead-label").classList.toggle("stamped", Boolean(draft[2]));
+      }
+
+      heights.forEach((from, el) => {
+        const to = el.offsetHeight;
+        if (still.matches || !from || !to || from === to) return;
+        el.classList.add("sizing");
+        const anim = el.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: LIVE.size, easing: OUT_QUINT });
+        sizing.set(el, anim);
+        anim.onfinish = () => { sizing.delete(el); el.classList.remove("sizing"); };
+      });
+
+      // what is outside the blocks: counts, addresses, the title
+      document.querySelectorAll(".tablist .count").forEach((el) => { el.textContent = doc.getElementById(el.id).textContent; });
+      const path = `/run/${encodeURIComponent(id)}`;
+      document.querySelectorAll(".tablist [data-tab], [data-tab-go]").forEach((a) => {
+        a.href = `${path}?tab=${a.dataset.tab || a.dataset.tabGo}`;
+      });
+      document.querySelectorAll(".osu-form input[name=next]").forEach((el) => { el.value = path; });
+      document.querySelectorAll(".tab-acts .open-msg, .tab-acts > .open-note").forEach((el) => el.replaceChildren());
+      document.title = doc.title;
+      const url = new URL(window.location.href);
+      url.pathname = path;
+      url.searchParams.delete("open");
+      url.hash = "";
+      window.history.replaceState(window.history.state, "", url.href);
+    }
+
+    if (strip) {
+      const list = strip.querySelector(".strip-l");
+      const links = Array.from(strip.querySelectorAll("[data-attempt]"));
+      const centre = (a, behavior) => {
+        const li = a.parentElement;
+        list.scrollTo({ left: li.offsetLeft - (list.clientWidth - li.offsetWidth) / 2, behavior });
+      };
+      const pick = (a) => {
+        const id = a.dataset.attempt;
+        if (id === shown) return;
+        shown = id;
+        links.forEach((el) => {
+          if (el === a) el.setAttribute("aria-current", "true"); else el.removeAttribute("aria-current");
+        });
+        centre(a, still.matches ? "auto" : "smooth");
+        roll(JSON.parse(a.dataset.run));
+        page(id).then((doc) => { if (shown === id) apply(doc, id); })
+          .catch(() => { if (shown === id) window.location.href = a.href; });
+      };
+      centre(links.find((a) => a.dataset.attempt === shown), "auto");
+      strip.addEventListener("click", (ev) => {
+        const a = ev.target.closest("[data-attempt]");
+        if (!a || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+        ev.preventDefault();
+        pick(a);
+      });
+      const warm = (ev) => {  // pointing at a run fetches it
+        const a = ev.target.closest("[data-attempt]");
+        if (a && a.dataset.attempt !== shown) page(a.dataset.attempt).catch(() => {});
+      };
+      strip.addEventListener("pointerover", warm);
+      strip.addEventListener("focusin", warm);
+      document.addEventListener("keydown", (ev) => {
+        const step = { ArrowLeft: -1, ArrowRight: 1 }[ev.key];
+        const at = document.activeElement;
+        if (!step || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+        if (at && at !== document.body && !strip.contains(at)) return;
+        const a = links[links.findIndex((el) => el.dataset.attempt === shown) + step];
+        if (!a) return;
+        ev.preventDefault();
+        a.focus({ preventScroll: true });
+        pick(a);
+      });
+    }
+
+    // a row in the object table puts the note playhead on that object
+    runEl.addEventListener("click", (ev) => {
+      const row = ev.target.closest(".obj-row[data-t]");
+      const slider = document.getElementById("playhead");
+      if (!row || !slider) return;
+      slider.value = row.dataset.t;
+      slider.dispatchEvent(new Event("input"));
+      const go = document.createElement("a");
+      Object.assign(go, { href: "?tab=notes", className: "to-tab", textContent: "write a note there →" });
+      go.dataset.tabGo = "notes";
+      document.getElementById("row-note").replaceChildren(`The playhead is at ${mapTime(Number(row.dataset.t), scale())}. `, go);
+    });
+    // `toggle` does not bubble
+    runEl.addEventListener("toggle", (ev) => {
+      if (ev.target.id !== "all-objects-details" || !ev.target.open) return;
+      const host = document.getElementById("object-table");
+      if (host.dataset.loaded) return;
+      host.dataset.loaded = "1";
+      loadAllObjects(runEl.dataset.runId, host, scale());
+    }, true);
+
+    // a map note belongs to every attempt, so pages fetched before it are old
+    document.body.addEventListener("htmx:afterSwap", () => pages.clear());
+    initLiveLists(runEl);
+    ["chart", "boards", "annotations", "report"].forEach(wire);
   }
 
   /* --------------------------------------------------------------- init -- */
@@ -1256,59 +1593,20 @@
     initScope();
     document.querySelectorAll("[data-ss]").forEach(initSongSelect);
     initTabs();
-    const map = document.querySelector("article.map");
+    const map = document.querySelector("article.map:not(.run)");
     if (map) {
       initResult(map);
       initLiveLists(map);
     }
-    const run = document.querySelector("[data-run-id]");
-    if (run) {
-      const canvas = document.getElementById("hiterror");
-      const runId = run.dataset.runId;
-      if (canvas) {
-        const redraw = () => {
-          loadObjects(runId)
-            .then((doc) => drawHitError(canvas, doc.objects || []))
-            .catch(() => {});
-        };
-        redraw();
-        let timer = null;
-        window.addEventListener("resize", () => {
-          clearTimeout(timer);
-          timer = setTimeout(redraw, 200);
-        });
-      }
-      initAnnotations(run);
-      initBoards();
-      const digestForm = document.getElementById("digest-form");
-      if (digestForm) {
-        digestForm.addEventListener("submit", () => {
-          const btn = document.getElementById("digest-run");
-          if (btn) {
-            btn.disabled = true;
-            btn.textContent = "digesting… (up to a minute)";
-          }
-        });
-      }
-      const critiqueForm = document.getElementById("critique-form");
-      if (critiqueForm) {
-        critiqueForm.addEventListener("submit", (ev) => {
-          ev.preventDefault();
-          streamCritique(critiqueForm,
-                         document.getElementById("critique-body"),
-                         critiqueForm.querySelector("button[type=submit]"));
-        });
-      }
-      initCopy();
-      const allDetails = document.getElementById("all-objects-details");
-      if (allDetails) {
-        allDetails.addEventListener("toggle", () => {
-          const host = document.getElementById("object-table");
-          if (!allDetails.open || !host || host.dataset.loaded) return;
-          host.dataset.loaded = "1";
-          loadAllObjects(runId, host, null);
-        });
-      }
+    const run = document.querySelector("article.run");
+    if (run) initRun(run);
+    const digest = document.getElementById("digest-form");
+    if (digest) {
+      digest.addEventListener("submit", () => {
+        const btn = document.getElementById("digest-run");
+        btn.disabled = true;
+        btn.textContent = "digesting… (up to a minute)";
+      });
     }
   });
 })();
