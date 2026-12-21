@@ -16,8 +16,10 @@
 
     Every pick is rendered and all but the selected one are `hidden`: there are
     at most max(CARD_CHOICES), so toggling beats a round trip. `initSongSelect`
-    (app.js) swaps them in place from the data-ss-* hooks; without script every
+    (app.js) moves between them from the data-ss-* hooks; without script every
     panel is still a ?pick=<md5> link and the server renders the same state.
+    The card is as tall as its tallest pick (details stacked in one grid cell,
+    --ss-g/--ss-n reserving the list), so no selection changes its height.
     Only the selected pick's hero cover is requested up front. -#}
 <section class="panel recw" id="w-recommend">
   <h2>Play next {{ learn('candidate-gates') }}
@@ -120,7 +122,7 @@
       </div>
 
       {# ----------------------------------------------------- the carousel -- #}
-      <div class="carousel" data-ss-list aria-label="picks, grouped by reason; arrow keys move the selection">
+      <div class="carousel" data-ss-list style="--ss-g: {{ picks.groups | length }}; --ss-n: {{ picks.groups | map(attribute='picks') | map('length') | max }}" aria-label="picks, grouped by reason; arrow keys move the selection">
         {% for g in picks.groups %}{% set gi = loop.index %}
         <a class="cp grp{{ ' open' if g.open }}" href="{{ href(g.picks[0].card.beatmap_md5) }}"
            data-ss-pick="{{ g.picks[0].card.beatmap_md5 }}" data-ss-group="{{ gi }}"
@@ -160,31 +162,43 @@
       </div>
     </div>
 
-    {# ------------------------------- the footer: the card's very last row -- #}
-    {% for it in items %}{% set c = it.card %}
-    <div class="ss-foot" data-ss-for="{{ c.beatmap_md5 }}"{% if not it.selected %} hidden{% endif %}>
+    {# ------------------------------- the footer: the card's very last row.
+       One footer for every pick: what is the same stays the same element, and
+       only the slots (queue, open in osu!) hold one variant per pick, so a
+       button always posts the pick it was rendered for. data-ss-kind says how
+       a variant looks: same kind, no visible change. -#}
+    <div class="ss-foot">
       <div class="fbs">
-        {% if c.beatmap_md5 in queued %}
-        <a class="fb fa-lime on" href="#w-queue" title="already in your queue"><span class="fb-i" aria-hidden="true">✓</span><span class="fb-t">Queued</span></a>
-        {% else %}
-        <form method="post" action="/queue/add" class="inline">
-          <input type="hidden" name="md5" value="{{ c.beatmap_md5 }}">
-          <input type="hidden" name="why" value="{{ why_for_queue(c) }}">
-          <input type="hidden" name="next" value="{{ href(c.beatmap_md5) | replace('&amp;', '&') }}">
-          <button class="fb fa-lime" data-ss-role="queue" title="keep this pick in your queue, past the next rebuild"><span class="fb-i" aria-hidden="true">+</span><span class="fb-t">Queue</span></button>
-        </form>
-        {% endif %}
-        {% if it.next %}
-        <a class="fb fa-blue" href="{{ href(it.next) }}" data-ss-pick="{{ it.next }}" data-ss-role="reroll" title="the next pick; the list is deterministic, so this walks it rather than rolling dice"><span class="fb-i" aria-hidden="true">⤨</span><span class="fb-t">Reroll</span></a>
+        <div class="ss-slot">
+        {% for it in items %}{% set c = it.card %}
+          {% if c.beatmap_md5 in queued %}
+          <div data-ss-for="{{ c.beatmap_md5 }}" data-ss-kind="queued"{% if not it.selected %} hidden{% endif %}><a class="fb fa-lime on" href="#w-queue" data-ss-role="queue" title="already in your queue"><span class="fb-i" aria-hidden="true">✓</span><span class="fb-t">Queued</span></a></div>
+          {% else %}
+          <form method="post" action="/queue/add" data-ss-for="{{ c.beatmap_md5 }}" data-ss-kind="queue"{% if not it.selected %} hidden{% endif %}>
+            <input type="hidden" name="md5" value="{{ c.beatmap_md5 }}">
+            <input type="hidden" name="why" value="{{ why_for_queue(c) }}">
+            <input type="hidden" name="next" value="{{ href(c.beatmap_md5) | replace('&amp;', '&') }}">
+            <button class="fb fa-lime" data-ss-role="queue" title="keep this pick in your queue, past the next rebuild"><span class="fb-i" aria-hidden="true">+</span><span class="fb-t">Queue</span></button>
+          </form>
+          {% endif %}
+        {% endfor %}
+        </div>
+        {% if picks.next %}
+        <a class="fb fa-blue" href="{{ href(picks.next) }}" data-ss-next title="the next pick; the list is deterministic, so this walks it rather than rolling dice"><span class="fb-i" aria-hidden="true">⤨</span><span class="fb-t">Reroll</span></a>
         {% endif %}
         <a class="fb fa-purple" href="/settings" title="stretch, number of picks, buckets, blur"><span class="fb-i" aria-hidden="true">⚙</span><span class="fb-t">Options</span></a>
       </div>
-      <span class="ss-meta">pick {{ it.index + 1 }} of {{ r.recommendations | length }}</span>
-      {% if c.beatmap_id or c.set_id %}
-      {{ open_in_osu(c.beatmap_md5, href(c.beatmap_md5) | replace('&amp;', '&'), 'open in osu!', 'disc') }}
-      {% else %}<span class="osu-open disc off" title="no online id in this .osu"><span>no online id</span></span>{% endif %}
+      <span class="ss-meta">pick <span data-ss-pos>{{ picks.index + 1 }}</span> of {{ items | length }}</span>
+      <div class="ss-slot ss-go">
+      {% for it in items %}{% set c = it.card %}
+        <div data-ss-for="{{ c.beatmap_md5 }}" data-ss-kind="{{ 'open' if c.beatmap_id or c.set_id else 'no-id' }}"{% if not it.selected %} hidden{% endif %}>
+        {% if c.beatmap_id or c.set_id %}
+        {{ open_in_osu(c.beatmap_md5, href(c.beatmap_md5) | replace('&amp;', '&'), 'open in osu!', 'disc') }}
+        {% else %}<span class="osu-open disc off" title="no online id in this .osu"><span>no online id</span></span>{% endif %}
+        </div>
+      {% endfor %}
+      </div>
     </div>
-    {% endfor %}
   </div>
 
   <p class="fineprint">

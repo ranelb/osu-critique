@@ -432,9 +432,11 @@ def pick_groups(recommendations: list, pick: str | None = None) -> dict:
     runs" are two groups. Groups keep the recommender's order (the first pick
     of each decides where its group sits), picks keep their order inside a
     group. ``pick`` is a beatmap md5 from the query string; anything that is
-    not one of the picks selects the first. ``next`` is the pick after the
-    selected one, wrapping, which is what "reroll" moves to: the recommender
-    is deterministic, so a reroll walks the list instead of rolling dice.
+    not one of the picks selects the first. ``index`` and ``next`` follow the
+    list as it is drawn, group by group, not the recommender's rank: grouping
+    can pull a later pick up, and "pick 3 of 3" on the second row reads as a
+    bug. ``next`` wraps and is what "reroll" moves to: the recommender is
+    deterministic, so a reroll walks the list instead of rolling dice.
 
     Every pick is rendered (the page toggles between them in place, see
     ``initSongSelect`` in ``app.js``), so each item carries its own ``next``
@@ -447,7 +449,7 @@ def pick_groups(recommendations: list, pick: str | None = None) -> dict:
     at = md5s.index(pick) if pick in md5s else 0
     groups: list[dict] = []
     by_key: dict = {}
-    for i, c in enumerate(recs):
+    for c in recs:
         evidence = c.get("evidence") or {}
         reason = evidence.get("label") if isinstance(evidence, dict) else None
         key = (c.get("bucket"), reason)
@@ -460,15 +462,18 @@ def pick_groups(recommendations: list, pick: str | None = None) -> dict:
                 "open": False,
             }
             groups.append(by_key[key])
-        group = by_key[key]
-        group["picks"].append({
-            "index": i, "selected": i == at, "card": c,
-            "next": md5s[(i + 1) % len(recs)] if len(recs) > 1 else None})
-        if i == at:
+        by_key[key]["picks"].append({"selected": c is recs[at], "card": c})
+    shown = [(g, it) for g in groups for it in g["picks"]]
+    selected = None
+    for i, (group, it) in enumerate(shown):
+        after = shown[(i + 1) % len(shown)][1]["card"]
+        it["index"] = i
+        it["next"] = after.get("beatmap_md5") if len(shown) > 1 else None
+        if it["selected"]:
+            selected = it
             group["open"] = True
-    return {"selected": recs[at], "index": at,
-            "next": md5s[(at + 1) % len(recs)] if len(recs) > 1 else None,
-            "groups": groups}
+    return {"selected": selected["card"], "index": selected["index"],
+            "next": selected["next"], "groups": groups}
 
 
 def build(conn, outdir, settings: dict, slop: str | None = None,

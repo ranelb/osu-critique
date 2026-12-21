@@ -1271,10 +1271,9 @@ main.dash-main { width: min(1320px, 100%); padding: 22px clamp(12px, 3.5vw, 50px
 .pick { position: relative; overflow: hidden; overflow: clip; isolation: isolate; background: #000;
   border-radius: var(--r-panel); margin: .2rem 0 .7rem; padding-top: 14px; }
 .pick-bg { position: absolute; inset: -40px; z-index: -1; background-size: cover;
-  background-position: center; filter: blur(20px) brightness(.75);
-  transition: opacity .4s cubic-bezier(.23, 1, .32, 1); }
+  background-position: center; filter: blur(20px) brightness(.75); }
+.pick-bg.baked { filter: none; }  /* the blur is in the picture (app.js) */
 .pick-bg.sharp { inset: 0; filter: brightness(.8); }
-.pick-bg.ss-fade { opacity: 0; }
 .pick::before { content: ""; position: absolute; inset: 0; z-index: -1;
   background: linear-gradient(90deg, rgb(0 0 0 / .6), rgb(0 0 0 / .35) 55%, rgb(0 0 0 / .6)); }
 .dash .recw > h2 small, .recw .fineprint, .recw details.more > summary, .recw .chip,
@@ -1282,17 +1281,19 @@ main.dash-main { width: min(1320px, 100%); padding: 22px clamp(12px, 3.5vw, 50px
 .recw .rec-why .over { color: #ff9c9c; }
 .recw .chip.on { color: #fff; border-color: var(--highlight1); }
 .recw details.more > summary:hover, .recw .chip:hover, .recw .rec-act button.link:hover { color: #fff; }
-/* the toggle hides with [hidden]; several of these set their own display */
-[data-ss] [hidden] { display: none !important; }
-/* lazer's carousel and wedges ease out (OutQuint); a pane slides in when shown */
-.ss-detail { display: flex; flex-direction: column; gap: 4px;
-  animation: ss-in .4s cubic-bezier(.23, 1, .32, 1); }
-.cp.set, .cp.diff { animation: ss-panel .3s cubic-bezier(.23, 1, .32, 1); }
-@keyframes ss-in { from { opacity: 0; transform: translateX(-28px); } }
-@keyframes ss-panel { from { opacity: 0; transform: translateX(40px); } }
+/* [hidden] is the state; several of these set their own display. What is on
+   its way out (.ss-out, set by initSongSelect together with inert) still draws
+   until its animation ends. The movement itself lives in app.js. */
+[data-ss] [hidden]:not(.ss-out, .ss-detail) { display: none !important; }
+/* every pick's details share one cell, hidden ones keeping their size: the card
+   is as tall as the longest text and never changes height */
+.ss-detail { grid-area: 1 / 1; min-width: 0; position: relative; z-index: 1;
+  display: flex; flex-direction: column; gap: 4px; }
+.ss-detail[hidden] { z-index: 0; }
+.ss-detail[hidden]:not(.ss-out) { visibility: hidden; }
 .ss { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 30px;
   margin-top: 4px; }
-.ss-left { margin-left: -14px; padding-bottom: 10px; min-width: 0; }
+.ss-left { display: grid; align-items: start; margin-left: -14px; padding-bottom: 10px; min-width: 0; }
 /* WedgeBackground: Background5 .9 for 70 % of the width, fading to .6, with an
    additive Background2 wash; sheared, its text unsheared */
 .wedge, .ddisp { position: relative; border-radius: var(--r-panel);
@@ -1325,26 +1326,44 @@ main.dash-main { width: min(1320px, 100%); padding: 22px clamp(12px, 3.5vw, 50px
 /* the carousel: panels anchored right with their right corners running off
    the card (Panel.cs). Offsets: a group or set +100, a selected set 0, its
    difficulty +50, as BeatmapCarousel lays them out. */
-.carousel { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 0 0 40px; }
+/* --ss-g groups and the --ss-n picks of the largest one, plus one difficulty
+   row: the height with that group open, kept whichever is */
+.carousel { --run: 110px; position: relative; isolation: isolate;
+  display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 0 0 40px;
+  min-height: calc(var(--ss-g, 1) * 56px + var(--ss-n, 1) * 76px + 90px); }
+/* panels run --run past the card's edge, so one that slides left from further
+   right never shows its end; what is inside them stops short by as much.
+   --x is a panel's offset now, --x0 the furthest right its kind sits: the
+   width is the same at either, so moving never rescales a cover */
 .cp { position: relative; display: block; flex: none; overflow: hidden;
-  margin-right: -10px; margin-left: 70px;
+  --x0: 70px; --x: 70px; margin-left: var(--x);
+  margin-right: calc(var(--x0) - var(--x) - var(--run));
   border-radius: var(--r-panel) 0 0 var(--r-panel);
   box-shadow: 0 1px 4px rgb(0 0 0 / .25); color: #fff;
-  transition: margin-left .3s cubic-bezier(.23, 1, .32, 1); }
-.cp:hover { margin-left: 56px; color: #fff; }
-.cp.grp { height: 50px; display: flex; align-items: center; gap: 12px;
-  padding: 0 30px 0 32px; background:
+  transition: translate .4s cubic-bezier(.23, 1, .32, 1), box-shadow .4s cubic-bezier(.23, 1, .32, 1); }
+.cp:hover { translate: -14px 0; color: #fff; }
+/* new rows come out from under the panel above them (Carousel.cs:1141) */
+.cp.grp { z-index: 4; }
+.cp.set { z-index: 2; }
+.cp.set.exp { z-index: 3; }
+.cp.diff { z-index: 1; }
+[data-ss] .cp.ss-out { position: absolute; z-index: 0; margin: 0; }
+.cp.grp { --x0: 100px; height: 50px; display: flex; align-items: center; gap: 12px;
+  padding: 0 calc(var(--run) + 20px) 0 32px; background:
+    linear-gradient(90deg, var(--background3) 0 20px, transparent 20px), var(--background5); }
+/* the open look is a layer over the closed one: gradients do not transition */
+.cp.grp::before { content: ""; position: absolute; inset: 0; opacity: 0;
+  transition: opacity .5s cubic-bezier(.23, 1, .32, 1); background:
     linear-gradient(90deg, var(--highlight1) 0 20px, transparent 20px),
-    linear-gradient(90deg, hsl(var(--hue) 100% 70% / .3), transparent 50%), var(--background5); }
-.cp.grp:not(.open) { background:
-    linear-gradient(90deg, var(--background3) 0 20px, transparent 20px), var(--background5);
-  margin-left: 100px; }
-.cp.grp:not(.open):hover { margin-left: 84px; }
-.cp-chev { position: absolute; left: 0; width: 20px; top: 0; bottom: 0; display: grid;
+    linear-gradient(90deg, hsl(var(--hue) 100% 70% / .3), transparent 50%); }
+.cp.grp.open::before { opacity: 1; }
+.cp.grp > * { position: relative; }
+.cp.grp:not(.open) { --x: 100px; }
+.cp.grp > .cp-chev { position: absolute; left: 0; width: 20px; top: 0; bottom: 0; display: grid;
   place-items: center; font: 800 14px var(--sans); color: var(--background5); }
 .cp.grp:not(.open) .cp-chev { color: #fff; }
-.cp-chev::before { content: "›"; }
-.cp.grp.open .cp-chev::before { content: "⌄"; }
+.cp-chev::before { content: "›"; transition: rotate .5s cubic-bezier(.23, 1, .32, 1); }
+.cp.grp.open .cp-chev::before { rotate: 90deg; }
 .cp-gt { font: 700 1.02rem var(--sans); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; min-width: 0; }
 .cp-cnt { flex: none; margin-left: auto; min-width: 44px; height: 16px; border-radius: 8px;
@@ -1354,27 +1373,28 @@ main.dash-main { width: min(1320px, 100%); padding: 22px clamp(12px, 3.5vw, 50px
 .cp-cov::after { content: ""; position: absolute; top: 0; bottom: 0; left: -40%; right: -20%;
   transform: skewX(-38.66deg);
   background: linear-gradient(90deg, rgb(0 0 0 / .68) 40%, rgb(0 0 0 / .66) 65%, rgb(0 0 0 / .4)); }
-.cp-txt { position: relative; display: block; padding: 6px 15px 0; }
+.cp-txt { position: relative; display: block; padding: 6px calc(var(--run) + 20px) 0 15px;
+  transition: translate .4s cubic-bezier(.23, 1, .32, 1); }
 .cp-tt { display: block; font: 600 1.18rem/1.15 var(--sans); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; text-shadow: 0 1px 3px rgb(0 0 0 / .4); }
 .cp-aa { display: block; font: 600 .9rem/1.25 var(--sans); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
 .cp-bot { display: flex; align-items: center; gap: 5px; margin-top: 2px; }
 .cp-bot .pill { font-size: 10px; padding: 0 6px; background: rgb(0 0 0 / .55); }
-.cp.set.exp { margin-left: 0; box-shadow: 0 0 0 2px rgb(78 191 255 / .8), 0 0 10px rgb(78 191 255 / .35); }
-.cp.set:not(.exp) .cp-strip { display: none; }
+.cp.set.exp { --x: 0px; box-shadow: 0 0 0 2px rgb(78 191 255 / .8), 0 0 10px rgb(78 191 255 / .35); }
 .cp-strip { position: absolute; left: 0; top: 0; bottom: 0; width: 22px; z-index: 2;
   background: #fff; color: var(--background5); display: grid; place-items: center;
-  font: 700 18px var(--sans); }
-.cp.set.exp .cp-txt { padding-left: 33px; }
+  font: 700 18px var(--sans); opacity: 0; transition: opacity .4s cubic-bezier(.23, 1, .32, 1); }
+.cp.set.exp .cp-strip { opacity: 1; transition-duration: .2s; }
+.cp.set.exp .cp-txt { translate: 18px 0; }
 /* the listing's card caption is also called .diff: undo its offsets and width */
 .cp.diff { inset: auto; max-width: none; padding: 0;
-  height: 50px; margin-left: 40px; background: var(--dc);
+  height: 50px; --x0: 40px; --x: 40px; background: var(--dc);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--dc) 80%, transparent),
     0 0 10px color-mix(in srgb, var(--dc) 35%, transparent); }
-.cp.diff:hover { margin-left: 30px; }
+.cp.diff:hover { translate: -10px 0; }
 .cp-dstrip { position: absolute; left: 0; top: 0; bottom: 0; width: 13px; }
-.cp-dbody { position: absolute; inset: 0 0 0 13px; display: block; padding: 4px 0 0 8px;
+.cp-dbody { position: absolute; inset: 0 0 0 13px; display: block; padding: 4px var(--run) 0 8px;
   border-radius: var(--r-panel) 0 0 var(--r-panel);
   background: linear-gradient(90deg, transparent 20%, color-mix(in srgb, var(--dc) 45%, transparent)),
     linear-gradient(90deg, color-mix(in srgb, var(--dc) 25%, transparent), transparent 70%),
@@ -1390,7 +1410,9 @@ main.dash-main { width: min(1320px, 100%); padding: 22px clamp(12px, 3.5vw, 50px
   min-height: 64px; padding: 0 22px 0 14px; margin-top: 6px;
   background: hsl(var(--hue) 10% 15% / .88); }
 .fbs { display: flex; gap: 7px; }
-.fbs form { display: contents; }
+/* one variant per pick, all in the same place */
+.ss-slot { display: grid; }
+.ss-slot > * { grid-area: 1 / 1; display: grid; margin: 0; }
 .fb { position: relative; display: block; width: 104px; height: 70px; padding: 0;
   border: 0; border-radius: var(--r-panel); overflow: hidden; cursor: pointer;
   transform: skewX(var(--shear)); background: var(--background3);
@@ -1407,11 +1429,11 @@ main.dash-main { width: min(1320px, 100%); padding: 22px clamp(12px, 3.5vw, 50px
 .fb.on::after { background: var(--background6); }
 .fa-lime { --fa: var(--lime1); } .fa-blue { --fa: var(--blue1); }
 .fa-purple { --fa: #a88cff; } .fa-red { --fa: var(--red1); }
-.ss-meta { align-self: center; font: 500 .84rem var(--sans); color: var(--content2); }
-.ss-foot .osu-form { margin-left: auto; align-self: center; margin-top: -22px;
-  margin-bottom: 10px; position: relative; display: inline-flex; flex-direction: column;
+.ss-meta { align-self: center; font: 500 .84rem var(--sans); color: var(--content2);
+  font-variant-numeric: tabular-nums; }
+.ss-go { margin: -22px 0 10px auto; align-self: center; justify-items: center; }
+.ss-foot .osu-form { margin: 0; position: relative; display: inline-flex; flex-direction: column;
   align-items: center; }
-.ss-foot > .osu-open.off { margin-left: auto; align-self: center; margin-top: -22px; margin-bottom: 10px; }
 .ss-foot .open-msg { position: absolute; top: 100%; right: 0; white-space: nowrap;
   font-size: var(--t-label); }
 
@@ -1421,10 +1443,10 @@ main.dash-main { width: min(1320px, 100%); padding: 22px clamp(12px, 3.5vw, 50px
   .ss { grid-template-columns: 1fr; gap: 12px; }
   .ss-left { margin-left: -14px; margin-right: 8px; }
   .mwedge { width: auto; }
-  .cp, .cp.grp:not(.open) { margin-left: 18px; }
-  .cp:hover, .cp.grp:not(.open):hover { margin-left: 12px; }
-  .cp.set.exp { margin-left: 8px; }
-  .cp.diff { margin-left: 30px; }
+  .cp, .cp.grp, .cp.grp:not(.open) { --x0: 18px; --x: 18px; }
+  .cp:hover, .cp.diff:hover { translate: -6px 0; }
+  .cp.set.exp { --x: 8px; }
+  .cp.diff { --x0: 30px; --x: 30px; }
 }
 @media (max-width: 620px) {
   /* the nav takes its own row and wraps: a sideways scroller with a hidden
@@ -1442,6 +1464,7 @@ main.dash-main { width: min(1320px, 100%); padding: 22px clamp(12px, 3.5vw, 50px
   .twedge { padding: 14px 20px 12px 30px; }
   .twedge-title { font-size: 1.4rem; }
   .ddisp, .mwedge { padding-left: 30px; padding-right: 20px; }
+  .mwedge { padding-right: 38px; }  /* its first line leans furthest right */
   .stat-pill { height: 26px; font-size: .85rem; padding: 0 8px; }
   .ss-foot { padding: 0 8px 0 10px; gap: 6px; }
   .fbs { gap: 5px; }
@@ -1450,10 +1473,9 @@ main.dash-main { width: min(1320px, 100%); padding: 22px clamp(12px, 3.5vw, 50px
   .fb-t { top: 28px; }
   .ss-meta { display: none; }
   .osu-open.disc { width: 84px; height: 84px; font-size: .82rem; box-shadow: 0 0 0 4px #fff, 0 4px 16px rgb(0 0 0 / .5); }
-  .ss-foot .osu-form, .ss-foot > .osu-open.off { margin-top: -40px; margin-bottom: 10px; }
+  .ss-go { margin-top: -40px; }
   .plays { height: 44px; gap: 3px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .cp, .pick-bg { transition: none; }
-  .ss-detail, .cp.set, .cp.diff { animation: none; }
+  .cp, .cp-txt, .cp-strip, .cp.grp::before, .cp-chev::before { transition: none; }
 }

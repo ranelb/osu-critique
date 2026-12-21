@@ -92,12 +92,42 @@ sit outside the card, because small text never goes straight on a cover.
 
 Selecting a pick (a panel, a group header, Reroll, or arrow up/down in the
 carousel) changes the card **in place**. The server renders every pick, at most
-nine, and hides all but one; `initSongSelect` in `app.js` toggles them. A hidden
-pick's hero cover is fetched only when it is selected. Each pick has its own
-footer, so Queue and open in osu! always post the pick on screen. Every control
-is still a link to `/?pick=<md5>#w-recommend`: without script it loads that page,
-with script the address follows by `replaceState`, and an unknown md5 falls back
-to the first pick. The map page is one explicit link in the details.
+nine, and hides all but one; `initSongSelect` in `app.js` moves between them. A
+hidden pick's hero cover is fetched when it is selected or pointed at. The
+counter, Reroll and the arrow keys follow the list as drawn, group by group, not
+the recommender's rank (`pick_groups` numbers them). There is one footer; its
+Queue and disc slots hold one variant per pick, so they always post the pick on
+screen. Every control is still a link to `/?pick=<md5>#w-recommend`: without
+script it loads that page, with script the address follows by `replaceState`,
+and an unknown md5 falls back to the first pick. The map page is one explicit
+link in the details.
+
+**The motion** is FLIP with the Web Animations API. `hidden` flips at once, so a
+click mid-animation acts on the latest pick; what leaves keeps drawing as
+`.ss-out`, inert, until its animation ends. Each animation starts from where the
+element is drawn at that moment, so rapid clicks bend the movement and nothing
+queues. The View Transitions API was not used: a second transition skips the
+first to its end, and the page takes no clicks while one runs. Durations and
+easings are lazer's (ppy/osu `2684b57`, under `osu.Game/`):
+
+| what | motion | source |
+|---|---|---|
+| panels, vertical | half the remaining way every 50 ms | `Graphics/Carousel/Carousel.cs:996` |
+| panels, sideways and fading in | 400 ms OutQuint | `Screens/Select/Panel.cs:34,298,380` |
+| a panel arriving | from the place of the panel above it, beneath it | `Carousel.cs:1121-1143` |
+| a panel leaving | 100 px right, 200 ms Out | `Carousel.cs:1147-1158` |
+| group header opening | 500 ms OutQuint | `Screens/Select/PanelGroup.cs:132-142` |
+| details | 100 px left and back, 300 ms OutQuint, old and new overlapping | `Screens/Select/BeatmapMetadataWedge.cs:260-273` |
+| cover | 500 ms OutQuint; waits 150 ms for quick changes to settle | `Screens/Backgrounds/BackgroundScreenBeatmap.cs:105-117`, `Screens/Select/SongSelect.cs:71` |
+| a footer button that differs | 150 ms OutQuint | `Screens/Footer/ScreenFooterButton.cs:246-255` |
+
+One deviation: a leaving panel fades over its whole 200 ms slide. Lazer's 150 ms
+OutQuint fade is nearly over in two frames, which in a list this short is a pop.
+
+The card never changes height: the details share one grid cell, and the list
+reserves its tallest state (`--ss-g`, `--ss-n`). The cover's blur is drawn once
+into a small bitmap (`.baked`), because Firefox recomputes a live `filter: blur`
+on every frame of the fade. Without canvas filters the CSS blur stays.
 
 The script knows nothing about picks: any list with a `[data-ss="<query param>"]`
 root and the `data-ss-*` hooks listed above `initSongSelect` gets the same
@@ -112,9 +142,9 @@ Rules that stay:
 
 - **An image earns its place.** Covers come from `/api/cover/<md5>`; the home
   header uses the map you played last (`dashboard.hero()`).
-- **Two motions.** The accuracy line draws itself once, and song select slides
-  and cross-fades to the new selection; `prefers-reduced-motion` removes both,
-  and the cover hover scale.
+- **Two motions.** The accuracy line draws itself once, and song select moves to
+  the new selection; `prefers-reduced-motion` removes both and the cover hover
+  scale, leaving song select a 150 ms fade.
 - **No ALL-CAPS chrome.** `text-transform: uppercase` appears nowhere.
 - **The chart colour is the verdict.** A week's dot is cyan at or above your own
   median and amber below it.

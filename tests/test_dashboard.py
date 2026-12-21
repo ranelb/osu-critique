@@ -674,7 +674,15 @@ def test_pick_groups_group_by_bucket_and_reason_in_order():
     assert [p["card"]["beatmap_md5"] for p in out["groups"][0]["picks"]] == ["a", "c"]
     assert out["selected"]["beatmap_md5"] == "a" and out["index"] == 0
     assert [g["open"] for g in out["groups"]] == [True, False, False]
-    assert out["next"] == "b"
+    # "c" is third by rank but second on screen: position and reroll follow the list
+    assert out["next"] == "c"
+    drawn = [p for g in out["groups"] for p in g["picks"]]
+    assert [p["card"]["beatmap_md5"] for p in drawn] == ["a", "c", "b", "d"]
+    assert [p["index"] for p in drawn] == [0, 1, 2, 3]
+    assert [p["next"] for p in drawn] == ["c", "b", "d", "a"]
+    moved = dashboard.pick_groups(recs, pick="b")
+    assert (moved["index"], moved["next"]) == (2, "d")
+    assert [g["open"] for g in moved["groups"]] == [False, True, False]
 
 
 def test_pick_groups_select_wrap_and_ignore_unknown_picks():
@@ -812,6 +820,16 @@ def _shown(html: str, cls: str) -> list[str]:
         if "hidden" not in n["attrs"]]
 
 
+def _footer(html: str) -> dict:
+    tree = _Tree(html)
+    foot = next(tree.find(lambda n: "ss-foot" in _cls(n)))
+    return {"shown": [n["attrs"]["data-ss-for"] for n in tree.find(
+                lambda n: "data-ss-for" in n["attrs"], foot) if "hidden" not in n["attrs"]],
+            "pos": next(tree.find(lambda n: "data-ss-pos" in n["attrs"], foot))["text"].strip(),
+            "next": [n["attrs"]["href"] for n in tree.find(
+                lambda n: "data-ss-next" in n["attrs"], foot)]}
+
+
 def _card_node(html: str):
     return next(_Tree(html).find(lambda n: n["attrs"].get("data-ss") == "pick"))
 
@@ -820,9 +838,8 @@ def test_play_next_footer_is_the_cards_last_row_and_the_notes_sit_below(client):
     html = client.get("/").text
     card = _card_node(html)
     kids = [_cls(k) for k in card["kids"]]
-    # the per-pick footers are the trailing children of the card, nothing after
-    first_foot = next(i for i, c in enumerate(kids) if "ss-foot" in c)
-    assert first_foot > 0 and all("ss-foot" in c for c in kids[first_foot:])
+    # one footer for every pick, and nothing after it
+    assert [i for i, c in enumerate(kids) if "ss-foot" in c] == [len(kids) - 1]
     # the notes and the filter chips are outside the card, on the page
     assert "how these were picked" not in card["text"]
     assert "Chosen against" not in card["text"]
@@ -836,18 +853,19 @@ def test_play_next_renders_every_pick_and_shows_only_the_selected_one(client):
     keys = [n["attrs"]["data-ss-item"] for n in _Tree(html).find(
         lambda n: "data-ss-item" in n["attrs"])]
     assert keys, "the fixture corpus must recommend at least one map"
-    for cls in ("ss-detail", "ss-foot"):
-        panes = [n["attrs"]["data-ss-for"] for n in _Tree(html).find(
-            lambda n, c=cls: c in _cls(n) and "data-ss-for" in n["attrs"])]
-        assert sorted(panes) == sorted(keys)
-        assert _shown(html, cls) == [keys[0]]
+    panes = [n["attrs"]["data-ss-for"] for n in _Tree(html).find(
+        lambda n: "ss-detail" in _cls(n))]
+    assert sorted(panes) == sorted(keys)
+    assert _shown(html, "ss-detail") == [keys[0]]
+    assert _footer(html)["shown"] == [keys[0]] * 2
     for key in keys:
         # every pick is selectable in place and still a plain link without script
         assert f'href="/?pick={key}#w-recommend"' in html
     if len(keys) > 1:
         other = keys[1]
         moved = client.get(f"/?pick={other}").text
-        assert _shown(moved, "ss-detail") == [other] == _shown(moved, "ss-foot")
+        assert _shown(moved, "ss-detail") == [other]
+        assert _footer(moved)["shown"] == [other] * 2
 
 
 def test_play_next_panels_select_and_the_map_page_is_one_explicit_link(client):
@@ -869,21 +887,29 @@ def test_play_next_actions_act_on_their_own_pick(client):
     html = client.get("/").text
     tree = _Tree(html)
     keys = [n["attrs"]["data-ss-item"] for n in tree.find(lambda n: "data-ss-item" in n["attrs"])]
-    for foot in tree.find(lambda n: "ss-foot" in _cls(n)):
-        key = foot["attrs"]["data-ss-for"]
-        md5s = {n["attrs"]["value"] for n in tree.find(
-            lambda n: n["tag"] == "input" and n["attrs"].get("name") == "md5", foot)}
-        # queue (unless already queued) and open-in-osu! post this pick and come back to it
-        assert md5s <= {key} and md5s
-        nexts = {n["attrs"]["value"] for n in tree.find(
-            lambda n: n["tag"] == "input" and n["attrs"].get("name") == "next", foot)}
-        assert nexts == {f"/?pick={key}#w-recommend"}
-        rerolls = list(tree.find(lambda n: n["attrs"].get("data-ss-role") == "reroll", foot))
-        if len(keys) > 1:
-            want = keys[(keys.index(key) + 1) % len(keys)]
-            assert [r["attrs"]["data-ss-pick"] for r in rerolls] == [want]
-        else:
-            assert rerolls == []
+    foot = next(tree.find(lambda n: "ss-foot" in _cls(n)))
+    variants = list(tree.find(lambda n: "data-ss-for" in n["attrs"], foot))
+    # one queue and one open-in-osu! variant per pick
+    assert sorted(v["attrs"]["data-ss-for"] for v in variants) == sorted(keys * 2)
+    for v in variants:
+        key = v["attrs"]["data-ss-for"]
+        assert v["attrs"]["data-ss-kind"] in {"queue", "queued", "open", "no-id"}
+        values = {n["attrs"]["name"]: n["attrs"]["value"] for n in tree.find(
+            lambda n: n["tag"] == "input", v)}
+        # each posts its own pick and comes back to it
+        if v["attrs"]["data-ss-kind"] in {"queue", "open"}:
+            assert values["md5"] == key and values["next"] == f"/?pick={key}#w-recommend"
+
+
+def test_play_next_counter_and_reroll_follow_the_list_without_script(client):
+    html = client.get("/").text
+    keys = [n["attrs"]["data-ss-item"] for n in _Tree(html).find(
+        lambda n: "data-ss-item" in n["attrs"])]
+    for i, key in enumerate(keys):
+        foot = _footer(client.get(f"/?pick={key}").text)
+        assert foot["pos"] == str(i + 1)
+        want = [f"/?pick={keys[(i + 1) % len(keys)]}#w-recommend"] if len(keys) > 1 else []
+        assert foot["next"] == want
 
 
 def test_play_next_selection_script_is_wired(client):
@@ -896,3 +922,5 @@ def test_play_next_selection_script_is_wired(client):
     # selecting never navigates: it rewrites the address in place
     assert "history.replaceState" in body
     assert "location.assign" not in body and "location.href =" not in body
+    # what leaves is inert, and reduced motion is asked for at each selection
+    assert "el.inert = true" in body and "prefers-reduced-motion" in body

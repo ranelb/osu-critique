@@ -621,105 +621,327 @@
 
   /* ------------------------------------------------------- song select -- */
 
-  /* One song-select list, toggled in place. The server renders every item and
-     hides all but the selected one, so this only flips `hidden` and a few
-     classes; without script every control is still a ?<param>=<key> link.
+  /* One song-select list, moved through in place. The server renders every item
+     and hides all but the selected one; without script every control is still a
+     ?<param>=<key> link.
      Hooks (all inside the [data-ss="<param>"] root):
-       data-ss-pick="<key>"  a control that selects <key> (panel, group, reroll)
+       data-ss-pick="<key>"  a control that selects <key> (panel, group header)
+       data-ss-next          a control that selects the next item on screen (reroll)
        data-ss-item="<key>"  the list panel for <key> (gets .exp + aria-current)
        data-ss-in="<group>"  a panel shown only while its group is open
        data-ss-group="<g>"   a group header (gets .open + aria-expanded)
        data-ss-for="<key>"   anything shown only while <key> is selected
+       data-ss-kind="<k>"    on a [data-ss-for]: how it looks; two of one kind
+                             swap silently, two of different kinds cross-fade
        data-ss-cover="<url>" on a [data-ss-for] pane: the backdrop for <key>
        data-ss-bg            the backdrop layer, cross-faded to the new cover
-       data-ss-list          the list; ArrowUp/ArrowDown move the selection
-       data-ss-role="<r>"    focus follows a control to the new pane's twin */
+       data-ss-pos           the selected item's place in the list, from 1
+       data-ss-list          the list, its rows as direct children; ArrowUp and
+                             ArrowDown move the selection
+       data-ss-role="<r>"    focus follows a control to the new variant's twin
+
+     `hidden` is the truth and flips at once, so a click mid-animation always
+     hits the latest pick. Motion is laid over it (FLIP): what leaves keeps
+     drawing as .ss-out, inert, until its animation ends, and everything starts
+     from where it is drawn now, so a quick second click bends the movement
+     instead of queueing one.
+
+     The numbers are lazer's (ppy/osu 2684b57, osu.Game):
+       rows, vertical    half the way every 50 ms  Carousel.cs:996
+       rows, sideways    400 ms OutQuint           Panel.cs:34,380
+       a row arriving    from its upper neighbour's place, Carousel.cs:1141;
+                         fades in 400 ms OutQuint  Panel.cs:298
+       a row leaving     +100 px, 200 ms Out       Carousel.cs:1155; it fades
+                         along with that, not in lazer's 150 ms OutQuint, which
+                         in a list of a few rows is a pop
+       details wedge     -100 px, 300 ms OutQuint  BeatmapMetadataWedge.cs:260-273
+       backdrop          500 ms OutQuint           BackgroundScreenBeatmap.cs:116
+       footer button     150 ms OutQuint           ScreenFooterButton.cs:246
+       quick changes     settle for 150 ms first   SongSelect.cs:71 */
+  const SS = { rowHalf: 50, rowY: 500, row: 400, rowOut: 200, rowOutX: 100,
+               pane: 300, paneX: -100, cover: 500, button: 150, settle: 150 };
+  const outQuint = (t) => 1 - Math.pow(1 - t, 5);
+  const outQuad = (t) => 1 - (1 - t) * (1 - t);
+  const OUT_QUINT = "cubic-bezier(.23, 1, .32, 1)";
+
   function initSongSelect(root) {
     const param = root.dataset.ss || "pick";
     const items = Array.from(root.querySelectorAll("[data-ss-item]"));
     if (!items.length) return;
+    const list = root.querySelector("[data-ss-list]");
+    const rows = list ? Array.from(list.children) : [];
+    const swaps = Array.from(root.querySelectorAll("[data-ss-for]")).filter((el) => !rows.includes(el));
     const order = items.map((el) => el.dataset.ssItem);
     const selected = items.find((el) => el.getAttribute("aria-current") === "true");
     let current = (selected || items[0]).dataset.ssItem;
-    let coverToken = 0;
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const running = new Map();  // element -> its one animation
 
-    function swapCover(url) {
-      if (!url) return;
-      const token = ++coverToken;
-      const img = new Image();
-      img.onload = img.onerror = () => {
-        if (token !== coverToken) return;
-        const under = Array.from(root.querySelectorAll("[data-ss-bg]"));
-        const top = under[under.length - 1];
-        if (!top) return;
-        const layer = top.cloneNode(false);
-        layer.style.backgroundImage = `url("${url}")`;
-        layer.classList.add("ss-fade");
-        top.after(layer);
-        layer.getBoundingClientRect();  // commit the faded state before fading in
-        layer.classList.remove("ss-fade");
-        // only the layers below this one: a quicker click may have added another
-        setTimeout(() => under.forEach((el) => el.remove()), 450);
-      };
-      img.src = url;
+    const drawn = (el) => !el.hidden || el.classList.contains("ss-out");
+
+    /* where the element is drawn now, mid-animation or not */
+    function pose(el) {
+      const cs = getComputedStyle(el);
+      const m = new DOMMatrixReadOnly(cs.transform === "none" ? "" : cs.transform);
+      return { x: m.e, y: m.f, o: Number(cs.opacity) };
     }
 
-    function select(key) {
+    function stop(el) {
+      const anim = running.get(el);
+      if (anim) anim.cancel();
+      running.delete(el);
+      if (el.classList.contains("ss-out")) {
+        el.classList.remove("ss-out");
+        el.inert = false;
+        ["left", "top", "width"].forEach((k) => el.style.removeProperty(k));
+      }
+    }
+
+    function play(el, frames, options) {
+      const anim = el.animate(frames, { fill: "forwards", ...options });
+      running.set(el, anim);
+      // stop() drops the forwards fill and, on the way out, .ss-out with it
+      anim.onfinish = () => { if (running.get(el) === anim) stop(el); };
+    }
+
+    /* two curves on one transform (lazer damps Y and eases X), so sample them */
+    function glide(el, from, to, ms, ease) {
+      const total = from.y === to.y ? ms : Math.max(ms, SS.rowY);
+      const steps = Math.ceil(total / 16);
+      const frames = [];
+      for (let i = 0; i <= steps; i++) {
+        const t = (i / steps) * total;
+        const k = ease(Math.min(1, t / ms));
+        const left = i === steps ? 0 : Math.pow(0.5, t / SS.rowHalf);
+        frames.push({
+          transform: `translate(${(from.x + (to.x - from.x) * k).toFixed(2)}px, ${(to.y + (from.y - to.y) * left).toFixed(2)}px)`,
+          opacity: (from.o + (to.o - from.o) * k).toFixed(3),
+        });
+      }
+      play(el, frames, { duration: total });
+    }
+
+    /* the list: note where each row is drawn, change it, glide from there */
+    function moveRows(change) {
+      if (still.matches) {
+        rows.forEach(stop);
+        change();
+        return;
+      }
+      const was = rows.map((el) => {
+        if (!drawn(el)) return null;
+        const p = pose(el);
+        return { left: el.offsetLeft, top: el.offsetTop, width: el.offsetWidth,
+                 out: el.classList.contains("ss-out"), p };
+      });
+      // rows on their way out keep going unless they are wanted back
+      const leaving = rows.filter((el, i) => was[i] && was[i].out);
+      rows.forEach((el) => { if (!leaving.includes(el)) stop(el); });
+      change(() => {
+        rows.forEach((el, i) => {
+          const a = was[i];
+          if (!el.hidden) {
+            if (a && a.out) stop(el);
+          } else if (a && !a.out) {
+            // out of the flow at the same place, before anything lays out: a
+            // moment of display:none would end its own colour transitions
+            el.classList.add("ss-out");
+            el.inert = true;
+            el.style.left = `${a.left}px`;
+            el.style.top = `${a.top}px`;
+            el.style.width = `${a.width}px`;
+          }
+        });
+      });
+      const now = rows.map((el) => (el.hidden ? null : { left: el.offsetLeft, top: el.offsetTop }));
+      let above = null;  // where the row above starts from
+      rows.forEach((el, i) => {
+        const a = was[i];
+        const b = now[i];
+        if (b) {
+          const from = a
+            ? { x: a.left + a.p.x - b.left, y: a.top + a.p.y - b.top, o: a.p.o }
+            : { x: 0, y: above === null ? 0 : above - b.top, o: 0 };
+          above = b.top + from.y;
+          if (from.x || from.y || from.o < 1) glide(el, from, { x: 0, y: 0, o: 1 }, SS.row, outQuint);
+        } else if (a && !a.out) {
+          glide(el, a.p, { x: a.p.x + SS.rowOutX, y: a.p.y, o: 0 }, SS.rowOut, outQuad);
+        }
+      });
+    }
+
+    /* the details and the footer slots: the old and the new share one place */
+    function swap(el, show, x, ms) {
+      if (show !== el.hidden) return;  // already there, or already leaving
+      const fresh = !drawn(el);
+      const p = fresh ? { x, o: 0 } : pose(el);
+      stop(el);
+      el.hidden = !show;
+      if (!ms) return;
+      if (!show) {
+        el.classList.add("ss-out");
+        el.inert = true;
+      }
+      const at = (px, o) => ({ transform: `translateX(${px}px)`, opacity: o });
+      play(el, [at(p.x, p.o), show ? at(0, 1) : at(x, 0)], { duration: ms, easing: OUT_QUINT });
+    }
+
+    /* A cover ready to show: decoded, and with the backdrop's CSS blur drawn into
+       it once, small. Firefox recomputes a live 20px blur over the whole card on
+       every frame of a fade. Resolves to null when the cover does not load. */
+    const covers = new Map();
+    function cover(url) {
+      if (!covers.has(url)) covers.set(url, bake(url).catch(() => null));
+      return covers.get(url);
+    }
+    async function bake(url) {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const bg = root.querySelector("[data-ss-bg]:not(.baked)") || root.querySelector("[data-ss-bg]");
+      const filter = bg.dataset.ssFilter || getComputedStyle(bg).filter;
+      bg.dataset.ssFilter = filter;  // clones carry it on once .baked turns it off
+      const radius = /blur\(([\d.]+)px\)/.exec(filter);
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+      if (!radius || !ctx || !("filter" in ctx)) return { url, baked: false };
+      canvas.width = Math.min(320, img.naturalWidth);
+      canvas.height = Math.max(1, Math.round(canvas.width * img.naturalHeight / img.naturalWidth));
+      // the width `background-size: cover` would draw it at
+      const wide = Math.max(bg.offsetWidth, bg.offsetHeight * canvas.width / canvas.height);
+      ctx.filter = filter.replace(radius[0], `blur(${radius[1] * canvas.width / wide}px)`);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const small = new Image();
+      small.src = canvas.toDataURL();
+      await small.decode();
+      return { url: small.src, baked: true };
+    }
+    function paint(layer, url, ready) {
+      layer.style.backgroundImage = `url("${ready.url}")`;
+      layer.classList.toggle("baked", ready.baked);
+      layer.dataset.ssUrl = url;
+    }
+
+    /* the backdrop: a new layer over the old ones, which go once it covers them */
+    async function swapCover(url) {
+      const ready = await cover(url);
+      const under = Array.from(root.querySelectorAll("[data-ss-bg]"));
+      const top = under[under.length - 1];
+      const pane = paneFor(current);
+      if (!top || !pane || pane.dataset.ssCover !== url || top.dataset.ssUrl === url) return;
+      const layer = top.cloneNode(false);
+      paint(layer, url, ready || { url, baked: false });
+      top.after(layer);
+      layer.animate([{ opacity: 0 }, { opacity: 1 }],
+                    { duration: still.matches ? SS.button : SS.cover, easing: OUT_QUINT })
+        .onfinish = () => under.forEach((el) => el.remove());
+    }
+
+    const paneFor = (key) => root.querySelector(`[data-ss-for="${CSS.escape(key)}"][data-ss-cover]`);
+
+    /* the cover and the address follow a lone click at once and a burst when it
+       rests: neither is worth thirty changes a second under a held key */
+    let settleTimer = null;
+    let lastMove = -Infinity;
+    function settle() {
+      const pane = paneFor(current);
+      if (pane) swapCover(pane.dataset.ssCover);
+      // the address follows, so a refresh or a shared link shows the same pick;
+      // replaceState neither scrolls nor stacks history entries
+      window.history.replaceState(window.history.state, "", hrefFor(current, window.location.href));
+    }
+
+    function hrefFor(key, base) {
+      const url = new URL(base, window.location.href);
+      url.searchParams.set(param, key);
+      return url.href;
+    }
+
+    function select(key, reveal) {
       const at = order.indexOf(key);
       if (at < 0 || key === current) return;
       const had = document.activeElement;
       const role = had && root.contains(had) ? had.dataset.ssRole : null;
+      const kinds = (k) => swaps.filter((el) => el.dataset.ssFor === k).map((el) => el.dataset.ssKind);
+      const before = kinds(current);
+      const after = kinds(key);
       current = key;
       const group = items[at].dataset.ssIn;
-      root.querySelectorAll("[data-ss-for]").forEach((el) => {
-        el.hidden = el.dataset.ssFor !== key;
+      moveRows((settled) => {
+        rows.forEach((el) => {
+          if (el.dataset.ssFor) el.hidden = el.dataset.ssFor !== key;
+          if (el.dataset.ssIn) el.hidden = el.dataset.ssIn !== group;
+          if (el.dataset.ssGroup) {
+            const open = el.dataset.ssGroup === group;
+            el.classList.toggle("open", open);
+            el.setAttribute("aria-expanded", open ? "true" : "false");
+          }
+        });
+        items.forEach((el) => {
+          const on = el.dataset.ssItem === key;
+          el.classList.toggle("exp", on);
+          if (on) el.setAttribute("aria-current", "true");
+          else el.removeAttribute("aria-current");
+        });
+        if (settled) settled();
+        // while nothing is offset: scroll to where the row will be, not is
+        if (reveal) items[at].scrollIntoView({ block: "nearest" });
       });
-      root.querySelectorAll("[data-ss-in]").forEach((el) => {
-        el.hidden = el.dataset.ssIn !== group;
+      swaps.forEach((el) => {
+        const show = el.dataset.ssFor === key;
+        const kind = el.dataset.ssKind;
+        if (kind) swap(el, show, 0, before.includes(kind) && after.includes(kind) ? 0 : SS.button);
+        else if (still.matches) swap(el, show, 0, SS.button);
+        else swap(el, show, SS.paneX, SS.pane);
       });
-      root.querySelectorAll("[data-ss-group]").forEach((el) => {
-        const open = el.dataset.ssGroup === group;
-        el.classList.toggle("open", open);
-        el.setAttribute("aria-expanded", open ? "true" : "false");
+      root.querySelectorAll("[data-ss-pos]").forEach((el) => { el.textContent = String(at + 1); });
+      root.querySelectorAll("a[data-ss-next]").forEach((el) => {
+        el.href = hrefFor(order[(at + 1) % order.length], el.href);
       });
-      items.forEach((el) => {
-        const on = el.dataset.ssItem === key;
-        el.classList.toggle("exp", on);
-        if (on) el.setAttribute("aria-current", "true");
-        else el.removeAttribute("aria-current");
-      });
-      const pane = root.querySelector(`[data-ss-for="${CSS.escape(key)}"][data-ss-cover]`);
-      if (pane) swapCover(pane.dataset.ssCover);
-      // the address follows, so a refresh or a shared link shows the same pick;
-      // replaceState neither scrolls nor stacks history entries
-      const url = new URL(window.location.href);
-      url.searchParams.set(param, key);
-      window.history.replaceState(window.history.state, "", url);
-      // a control that just got hidden (reroll, queue) hands focus to its twin
-      if (had && had.closest("[hidden]")) {
+      const gap = performance.now() - lastMove;
+      lastMove += gap;
+      clearTimeout(settleTimer);
+      if (gap > SS.settle) settle();
+      else settleTimer = setTimeout(settle, SS.settle);
+      // a control that just got hidden (queue) hands focus to its twin
+      if (had && had.closest("[hidden]") && root.contains(had)) {
         const twin = role && root.querySelector(`[data-ss-for="${CSS.escape(key)}"] [data-ss-role="${role}"]`);
         (twin || items[at]).focus({ preventScroll: true });
       }
     }
 
+    const step = (by) => order[(order.indexOf(current) + by + order.length) % order.length];
+    const CONTROL = "[data-ss-pick], [data-ss-next]";
+    const target = (ctl) => ("ssNext" in ctl.dataset ? step(1) : ctl.dataset.ssPick);
+
     root.addEventListener("click", (ev) => {
-      const ctl = ev.target.closest("[data-ss-pick]");
+      const ctl = ev.target.closest(CONTROL);
       if (!ctl || !root.contains(ctl)) return;
       if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
       ev.preventDefault();
-      select(ctl.dataset.ssPick);
+      select(target(ctl));
     });
-    const list = root.querySelector("[data-ss-list]");
+    // the first cover is already up: only its live blur is replaced
+    const first = paneFor(current);
+    if (first) {
+      cover(first.dataset.ssCover).then((ready) => {
+        const bg = root.querySelector("[data-ss-bg]");
+        if (ready && bg && !bg.dataset.ssUrl) paint(bg, first.dataset.ssCover, ready);
+      });
+    }
+    // pointing at a pick fetches its cover, so the fade can start with the rest
+    root.addEventListener("pointerover", (ev) => {
+      const ctl = ev.target.closest(CONTROL);
+      const key = ctl && root.contains(ctl) ? target(ctl) : null;
+      const pane = key ? paneFor(key) : null;
+      if (pane) cover(pane.dataset.ssCover);
+    });
     if (list) {
       list.addEventListener("keydown", (ev) => {
         if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
         ev.preventDefault();
-        const step = ev.key === "ArrowDown" ? 1 : -1;
-        const key = order[(order.indexOf(current) + step + order.length) % order.length];
-        select(key);
-        const el = items[order.indexOf(key)];
-        el.focus({ preventScroll: true });
-        el.scrollIntoView({ block: "nearest" });
+        select(step(ev.key === "ArrowDown" ? 1 : -1), true);
+        items[order.indexOf(current)].focus({ preventScroll: true });
       });
     }
   }
