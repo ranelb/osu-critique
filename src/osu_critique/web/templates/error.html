@@ -4,6 +4,7 @@
 <section class="panel lone">
   <h1>{{ code }}</h1>
   <p>{{ detail }}</p>
-  <p><a href="/">← back to the maps</a></p>
+  {% if request.url.path.startswith('/feed') %}<p><a href="/feed">← back to your sessions</a></p>
+  {% else %}<p><a href="/">← back to the maps</a></p>{% endif %}
 </section>
 {% endblock %}

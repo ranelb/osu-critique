@@ -153,7 +153,7 @@ def test_a_failing_digest_is_shown_in_the_feed_and_on_the_dashboard(tmp_path, mo
     write_digest(out, "2026-12-07_2302", ingest=FAILED_INGEST)  # failed, 0 runs
     digest.failed_path(out).write_text(json.dumps({"/a.osr": "ValueError: x"}))
     client = TestClient(create_app(outdir=out, index_on_boot=False))
-    feed = client.get("/feed").text
+    feed = client.get("/feed?tab=digests").text
     assert "48 of 65 replays failed to analyse" in feed
     assert "unsupported replay version" in feed
     assert "1 empty one hidden" in feed
@@ -184,7 +184,7 @@ def test_a_stale_failure_warning_is_not_shown(tmp_path, monkeypatch,
     if queued:
         digest.failed_path(out).write_text(json.dumps({"/a.osr": "ValueError: x"}))
     client = TestClient(create_app(outdir=out, index_on_boot=False))
-    assert "replays failed to analyse" not in client.get("/feed").text
+    assert "replays failed to analyse" not in client.get("/feed?tab=digests").text
     assert 'id="digest-health"' not in client.get("/").text
 
 

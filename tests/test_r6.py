@@ -212,5 +212,5 @@ def test_a_digest_written_before_the_band_correction_still_renders(tmp_path):
         for key in ("best", "worst"):
             (doc.get(key) or {}).pop("vs_band_pp", None)
         side.write_text(json.dumps(doc))
-    r = TestClient(create_app(outdir=out, index_on_boot=False)).get("/feed")
+    r = TestClient(create_app(outdir=out, index_on_boot=False)).get("/feed?tab=digests")
     assert r.status_code == 200 and "vs your band" not in r.text.split("best")[1][:40]

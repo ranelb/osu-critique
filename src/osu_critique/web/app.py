@@ -34,8 +34,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from .. import (__version__, annotations, answers, blacklist, coach,
                 collection_export, covers, critiques, dashboard, digest, filters,
                 index, labels, markdown, playqueue, recommend, scope, tags)
+from .. import export as export_mod
 from ..config import outdir as default_outdir
-from . import builder, collections_page, data, glossary, icons, mapview, runview
+from . import builder, collections_page, data, glossary, icons, mapview
+from . import runview, sessionview
 
 ROOT = Path(__file__).parent
 STATIC = ROOT / "static"
@@ -363,7 +365,8 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
                                  clock=clock, mmss=mmss, ts=ts,
                                  fmt_t=annotations.fmt_time, md=markdown.render,
                                  label=labels.name, label_anchor=labels.anchor,
-                                 star_colour=star_colour, star_ink=star_ink)
+                                 star_colour=star_colour, star_ink=star_ink,
+                                 month_name=sessionview.month_name)
     # Static assets are busted by their own fingerprint, not the release number:
     # editing style.css and reloading used to show the old file, which reads as
     # a CSS bug. Two runs of the same build with an edited file now differ.
@@ -853,7 +856,35 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
             print(f"  ! blacklist mirror: {type(exc).__name__}: {exc}", file=sys.stderr)
 
     @app.get("/feed", response_class=HTMLResponse)
-    def feed(request: Request):
+    def feed(request: Request, tab: str = "sessions", session: str | None = None,
+             play: str | None = None, page: int = 1, month: str | None = None,
+             all: int = 0, open: str | None = None):
+        """Two tabs; each response holds one, the page fetches the other when
+        it is wanted, so neither pays for both."""
+        tab = tab if tab in sessionview.TABS else sessionview.TABS[0]
+        # "new" means plays no digest has covered yet: the newest play a digest
+        # saw, not when it ran (replays analysed by hand after a digest ran are
+        # still new)
+        marker = ((digest.last_window(out) or {}).get("played_at")
+                  or digest.last_digest(out)[0])
+        shared = {"tab": tab, "marker": marker, "export_enabled": export_mod.enabled(),
+                  "digesting": _digest_lock.locked()}
+        with index.readonly(out) as conn:
+            n_new = 0
+            if conn is not None:
+                n_new = conn.execute("SELECT COUNT(*) FROM runs"
+                                     + (" WHERE played_at > ?" if marker else ""),
+                                     (marker,) if marker else ()).fetchone()[0]
+            if tab == "sessions":
+                settings = dashboard.load()
+                return render("feed.html", request, **shared, n_new=n_new, open_note=open,
+                              settings=settings, pending=digest.pending(out),
+                              **sessionview.build(conn, out, settings, play=play,
+                                                  session=session, page=page, month=month,
+                                                  show_all=bool(all)))
+            n_players = conn.execute("SELECT COUNT(DISTINCT player) FROM runs").fetchone()[0] \
+                if conn is not None else 0
+        waiting = digest.pending(out)
         items = digest.load_digests(out)
         # "0 plays over 0 maps" says nothing: count them, do not render them,
         # unless replays are still queued or the export failed: then the
@@ -870,30 +901,10 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
 
         n_empty = sum(1 for i in items if _empty(i))
         items = [i for i in items if not _empty(i)]
-        marker, _epoch = digest.last_digest(out)
-        # "new" means plays no digest has covered yet: the newest play a digest
-        # saw, not when it ran (replays analysed by hand after a digest ran are
-        # still new to the feed)
-        marker = (digest.last_window(out) or {}).get("played_at") or marker
-        n_new = 0
-        with index.readonly(out) as conn:
-            if conn is not None:
-                sql = "SELECT COUNT(*) FROM runs"
-                args = ()
-                if marker:
-                    sql += " WHERE played_at > ?"
-                    args = (marker,)
-                n_new = conn.execute(sql, args).fetchone()[0]
-        from datetime import datetime
-        toc = [{"id": f"digest-{i}",
-                "label": datetime.fromtimestamp(item["mtime"]).strftime("%d %b %H:%M"),
-                "count": (item["data"] or {}).get("n_runs") or 0}
-               for i, item in enumerate(items, 1) if item["data"]]
-        from .. import export as export_mod
-        return render("feed.html", request, items=items, marker=marker,
-                      n_empty=n_empty,
-                      n_new=n_new, toc=toc,
-                      export_enabled=export_mod.enabled(),
+        return render("feed.html", request, **shared, items=items, n_empty=n_empty,
+                      n_new=n_new, n_players=n_players,
+                      n_waiting=waiting["exported"] + waiting["failed"],
+                      gap_minutes=dashboard.SESSION_GAP_MINUTES,
                       export_binary=export_mod.binary_path() is not None)
 
     @app.get("/map/{beatmap_md5}", response_class=HTMLResponse)
@@ -1344,7 +1355,7 @@ def create_app(outdir=None, index_on_boot: bool = True) -> FastAPI:
         print(f"digest: {doc.get('n_runs', 0)} new runs, {doc.get('path')}",
               file=sys.stderr)
         # only local paths: the form says where it came from, never elsewhere
-        return _redirect(next if next in ("/", "/feed") else "/feed")
+        return _redirect(next if next in ("/", "/feed", "/feed?tab=digests") else "/feed")
 
     # -------------------------------------------------------- annotations --
 

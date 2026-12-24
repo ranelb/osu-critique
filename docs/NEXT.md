@@ -78,18 +78,10 @@ squares" the per-object records need the shape.
   schema bump if they are indexed. The index is a projection; heavy per-object data stays
   in the JSON.
 
-## 4. Fix the feed page
+## 4. The feed page
 
-Critique from rendering it (see the earlier session; reproduce with `osu-critique serve`
-and open `/feed`):
-
-- Lead with a per-session summary instead of a flat list of runs.
-- The `verdict` field exists in the data and is never rendered.
-- The header contradicts itself.
-- Export chatter (BeatmapExporter status lines) crowds out the plays; collapse it.
-- Wording should go through `web/glossary.py` like the rest of the site.
-- Do this after step 3, so the feed can say what shapes you struggled with.
-- `app.js` is untested by the server suite: after editing, check the browser console.
+Done: `/feed` leads with sessions, digests are its second tab (`docs/web.md` § The
+sessions page). Still open: saying which shapes a session struggled with.
 
 ## 5. Open questions and smaller items
 

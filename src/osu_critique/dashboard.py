@@ -288,41 +288,37 @@ _SESSION_COLUMNS = ("run_id, beatmap_md5, map_name, played_at, accuracy, mod_str
                     "n_objects, counts_recorded_json")
 
 
-def session(conn, player, gap_minutes: int = SESSION_GAP_MINUTES) -> dict | None:
-    """The player's most recent session, each run against its own band.
+def split_sessions(rows, gap_minutes: int = SESSION_GAP_MINUTES) -> list[list]:
+    """``rows`` (newest play first) cut into sessions, newest first.
 
-    A session is the newest play and every earlier one reachable with gaps
-    under ``gap_minutes``. Each run is ranked against the player's *earlier*
-    runs in the same mod family and star band (:class:`metrics.baseline.Baseline`),
-    so an evening of easy maps is not "a great session". Relax, failed and
-    untrusted runs are listed but not scored. Read-only: built from the index.
+    The one definition of a session: a silence of ``gap_minutes`` or more
+    between two plays ends it. A play whose time cannot be read is on its own.
     """
-    from .metrics import baseline
+    out: list[list] = []
+    newer = None
+    for row in rows:
+        when = timeutil.play_utc(row["played_at"])
+        if (out and newer is not None and when is not None
+                and (newer - when).total_seconds() < gap_minutes * 60):
+            out[-1].append(row)
+        else:
+            out.append([row])
+        newer = when
+    return out
 
-    rows = conn.execute(
-        f"SELECT {_SESSION_COLUMNS} FROM plays WHERE player = ? "
-        "AND played_at IS NOT NULL ORDER BY played_at DESC, run_id DESC LIMIT ?",
-        (player, SESSION_MAX_RUNS + 1)).fetchall()
-    if not rows:
-        return None
-    picked = [rows[0]]
-    for row in rows[1:]:
-        newer = timeutil.play_utc(picked[-1]["played_at"])
-        older = timeutil.play_utc(row["played_at"])
-        if newer is None or older is None:
-            break
-        if (newer - older).total_seconds() >= gap_minutes * 60:
-            break
-        picked.append(row)
-    cut = len(picked) > SESSION_MAX_RUNS
-    picked = picked[:SESSION_MAX_RUNS]
-    base = baseline.load(conn, player)
-    runs, scored = [], []
+
+def session_view(picked, base, player, gap_minutes: int = SESSION_GAP_MINUTES,
+                 cut: bool = False) -> dict:
+    """One session's plays (newest first) and how they rank against their bands.
+
+    Relax, failed and untrusted runs are listed, never scored."""
+    runs, scored, compared = [], [], []
     for row in picked:
         scorable = bool(row["trust_ok"]) and not row["is_relax"] and not row["failed"]
         cmp = base.compare(row) if scorable else None
         if scorable:
             scored.append(row)
+            compared.append(cmp)
         why = None
         if not scorable:
             why = ("relax" if row["is_relax"] else "failed" if row["failed"]
@@ -343,8 +339,30 @@ def session(conn, player, gap_minutes: int = SESSION_GAP_MINUTES) -> dict | None
         "start": timeutil.play_label(first), "end": timeutil.play_label(last),
         "minutes": minutes, "n_runs": len(runs), "n_scored": len(scored),
         "maps": len({r["beatmap_md5"] for r in picked}),
-        "runs": runs, "summary": base.session(scored),
+        "runs": runs, "summary": base.session(scored, compared),
     }
+
+
+def session(conn, player, gap_minutes: int = SESSION_GAP_MINUTES) -> dict | None:
+    """The player's most recent session, each run against its own band.
+
+    A session is the newest play and every earlier one reachable with gaps
+    under ``gap_minutes`` (:func:`split_sessions`, shared with ``/feed``). Each
+    run is ranked against the player's *earlier* runs in the same mod family
+    and star band (:class:`metrics.baseline.Baseline`), so an evening of easy
+    maps is not "a great session". Read-only: built from the index.
+    """
+    from .metrics import baseline
+
+    rows = conn.execute(
+        f"SELECT {_SESSION_COLUMNS} FROM plays WHERE player = ? "
+        "AND played_at IS NOT NULL ORDER BY played_at DESC, run_id DESC LIMIT ?",
+        (player, SESSION_MAX_RUNS + 1)).fetchall()
+    if not rows:
+        return None
+    picked = split_sessions(rows, gap_minutes)[0]
+    return session_view(picked[:SESSION_MAX_RUNS], baseline.load(conn, player), player,
+                        gap_minutes, cut=len(picked) > SESSION_MAX_RUNS)
 
 
 def _cell(cmp, name):
@@ -355,9 +373,11 @@ def _cell(cmp, name):
     if block["value"] is None:
         return None
     if not block["enough"]:
-        return {"pct": None, "n": block["n"]}
-    return {"pct": block["better_than_pct"], "n": block["n"],
-            "residual": block["residual"]}
+        return {"pct": None, "n": block["n"], "tone": None}
+    pct, residual = block["better_than_pct"], block["residual"]
+    # a tie beats nobody: a play as good as the band's median is not a bad one
+    tone = "pos" if pct >= 50 else ("neg" if residual > 0 else None)
+    return {"pct": pct, "n": block["n"], "residual": residual, "tone": tone}
 
 
 def trend(conn, player, weeks: int) -> dict:

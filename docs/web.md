@@ -29,7 +29,7 @@ skip), then serves until interrupted.
 | `/api/cover/<md5>?size=card\|hero` | the cached cover, fetched once from `assets.ppy.sh`. |
 | `/ask` | the selection picker (replays, whole maps, time ranges, a mod filter, an attempts-per-map filter), an optional question, the generate button, the summary as text, and the stored answers — the answer first, the input it read underneath. Old `/critique` links 301 here. See `docs/ask.md`. |
 | `/ask/<hash>` | one stored answer: the question, the answer, the exact summary it read, and the selection. |
-| `/feed` | the written digests as pages — stat cards, linked plays, map cards with art, and a **digest now** button (see [export.md](export.md)). Digests with no plays are counted, not rendered. |
+| `/feed` | your play sessions, newest open: how it went, the picked play as a results panel, every session's plays as song-select panels. `?session=` and `?play=` open one, `?month=` and `?page=` move through the history. `?tab=digests` is the written digests (see [export.md](export.md)). See [The sessions page](#the-sessions-page). |
 | `/run/<id>/frames` | **501** — reserved for replay playback, deliberately unimplemented. |
 
 `run_id` is the replay's md5, or `tag:<tag>` for the four pre-schema artifacts
@@ -258,6 +258,43 @@ is drawn, leaving blocks are inert, and reduced motion leaves short fades:
 | blocks changing height | 400 ms OutQuint | `Screens/Select/Panel.cs:34` |
 | ring, accuracy, counts, rank, tabs | as on the map page | |
 
+### The sessions page
+
+`/feed` has two tabs. A response holds only the one it was asked for;
+`app.js: initFeed` fetches the other from the same address when it is opened, and
+without script both tabs are links. Old `#digest-N` addresses open the digests tab.
+
+- **One rule, one comparison.** `dashboard.split_sessions` (plays less than
+  `SESSION_GAP_MINUTES` apart) and `dashboard.session_view` serve both home's last
+  session and this page. `web/sessionview.py` only pages, words and draws them.
+  Do not add a second copy of the rule.
+- **Whose plays**: the player picked in settings, or the most-run one. The page
+  names them, and says so when the data holds more players.
+- **What it says.** A verdict needs `baseline.MIN_SESSION` compared plays. Below
+  that the plays are shown and the page says there are too few. Above it: one
+  sentence on misses and timing, the cleanest and the hardest play if any stands
+  out, and the hardest one as what to play next.
+- **What is left out.** Failed, Relax, Autopilot and untrusted plays stay in the
+  list and are in no average and no comparison; the session counts them by reason.
+  Failed plays are left out by the `failed` flag, before trust is looked at, so
+  analyses with and without `played_only` behave the same. A failed play says how
+  many objects its accuracy covers, from the counts, which is true for both.
+- **New best** means a higher accuracy than every earlier completed play of that
+  map with the same mods.
+- **Paging.** A page ends after `PAGE_SESSIONS` sessions or `PAGE_PLAYS` plays; a
+  session longer than `SHOW_PLAYS` opens on its newest plays with a link to the
+  rest. `sessionview.corpus` is cached until the index or the player changes.
+- **New replays** (`digest.pending`) are announced above the list, with the digest
+  button, its last failure and a link to that digest. `POST /feed/digest` takes
+  `next` and returns to the page it came from (`/`, `/feed`, `/feed?tab=digests`).
+
+Picking a session or a play works in place with the song-select code
+(`initSongSelect`, `data-ss="play"`): everything on the page is already in the
+HTML, so a pick loads only a cover. The address follows with `replaceState`. A
+picked play that this page does not hold is a plain link. Motion is song select's
+(the table under [Visual design](#visual-design)); the session summary moves like
+the details, and the results panel as on [the map page](#the-map-page).
+
 ### The widgets
 
 `/` is a page of **widgets**, and the widget list *is* the settings: order,
@@ -385,7 +422,7 @@ tooltip behind.
 
 ## The rail
 
-The feed and ask pages carry a left rail (`partials/rail.html`): one
+The ask page carries a left rail (`partials/rail.html`): one
 anchor per block, built from a `toc` list the route puts in the context, so it
 cannot drift from the markup. Entries carry a count when the block holds a
 countable thing and no count when a count
@@ -581,7 +618,7 @@ Env overrides: `OSU_WEB_HOST`, `OSU_WEB_PORT`, `OSU_COVER_CACHE`.
   a screenshot of this corpus carries the player's real numbers. A commit-able
   set has to be rendered from the synthetic fixture corpus (0.20.0 polish).
 - Layout has one automated guard: `scripts/mobile_audit.mjs` drives Chromium at
-  320/360/390/430 px over `/`, a map, a run, `/feed`, `/ask` and a stored answer,
+  320/360/390/430 px over `/`, a map, a run, `/feed` (both tabs), `/ask` and a stored answer,
   and **fails on document-level horizontal scroll**. It also warns on touch
   targets under 32 px and text under 12 px. Needs Playwright (`npm i playwright`,
   or `PLAYWRIGHT_MODULE=` + `CHROMIUM_PATH=`); it is the only Node dependency in

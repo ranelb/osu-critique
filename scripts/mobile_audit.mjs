@@ -60,7 +60,7 @@ async function discover() {
     const html = await (await fetch("/ask")).text();
     return (html.match(/href="(\/ask\/[a-f0-9]{16,})"/) || [])[1] || null;
   });
-  return ["/", map, run, "/feed", "/ask", answer].filter(Boolean);
+  return ["/", map, run, "/feed", "/feed?tab=digests", "/ask", answer].filter(Boolean);
 }
 
 /** Run in the page: everything measured from the live layout. */

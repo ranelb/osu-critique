@@ -316,13 +316,15 @@ class Baseline:
             out[name] = block
         return out
 
-    def session(self, rows) -> dict:
+    def session(self, rows, compared=None) -> dict:
         """A set of runs (a digest window) as the median of its per-run figures.
 
         A median of within-band percentiles is difficulty-normalised by
         construction: an evening of easy maps is scored against easy maps.
+        ``compared`` is what :meth:`compare` already said about ``rows``.
         """
-        compared = [self.compare(r) for r in rows]
+        if compared is None:
+            compared = [self.compare(r) for r in rows]
         out = {"n_history": self.n, "n_runs": len(rows), "min_session": MIN_SESSION,
                "min_band": MIN_BAND, "band_stars": BAND_STARS}
         for name in SCALARS:
