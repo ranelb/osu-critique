@@ -94,7 +94,7 @@ SYNTH = [
     ("synth_clean", (17, 2, 1), 0, {}),
     ("synth_htm", (17, 2, 1), 0, {}),           # HT mod: frames at 4/3 scale
     ("synth_dt", (17, 2, 1), 0, {}),            # DT mod: frames at 2/3 scale
-    ("synth_mismatch", (17, 2, 1), 20,          # 20 of 40 objects played
+    ("synth_mismatch", (17, 2, 1), 0,          # 20 of 40 objects played
      {"map_version_mismatch": True, "failed_play": True}),
     ("synth_oooframes", (17, 2, 1), 0, {}),     # out-of-order trailing frame
 ]

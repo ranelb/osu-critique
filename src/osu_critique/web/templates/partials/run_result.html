@@ -13,7 +13,8 @@
       {% if p.failed %}<span class="bad">failed play</span>{% endif %}
       {% if p.is_relax %}<span>{{ 'Autopilot' if 'AP' in (run.mod_string or '') else 'Relax' }}, not ranked with the rest</span>{% endif %}
       {% if p.full_combo %}<span class="good">full combo</span>{% endif %}
-      {% if not trust %}<span class="bad" title="the judgement here differs from the game's own counts">counts differ</span>{% endif %}</p>
+      {% if not trust and metrics.get("played_only") and not tr.get("abs_delta_total") %}<span class="bad">unverified</span>
+      {% elif not trust %}<span class="bad" title="the judgement here differs from the game's own counts">counts differ</span>{% endif %}</p>
   </div>
 </div>
 {% include "partials/result_stats.html" %}

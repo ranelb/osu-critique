@@ -670,3 +670,24 @@ def test_picks_stay_below_the_ceiling_with_a_small_stretch(tmp_path):
     assert titles["near"]["sr_vs_comfort"] == pytest.approx(0.25)
     assert max(c["sr"] for c in result["recommendations"]) <= \
         result["comfort_sr"] + recommend.MAX_STRETCH_SR
+
+
+@pytest.mark.parametrize("played_only", [False, True])
+def test_failed_miss_rate_keeps_whole_map_denominator(tmp_path, played_only):
+    md5 = "f" * 32
+    add_run(tmp_path, md5, tag="partial", failed=True, n_objects=50, miss=5)
+    path = tmp_path / "partial_metrics.json"
+    doc = json.loads(path.read_text())
+    doc["n_objects_map"] = 200
+    if played_only:
+        doc["played_only"] = True
+    else:
+        doc["n_objects"] = 200
+        doc["counts_detected"]["miss"] += 150
+        doc["trust"]["trustworthy"] = False
+    path.write_text(json.dumps(doc))
+    index.upsert_run(doc, path, outdir=tmp_path)
+    with index.readonly(tmp_path) as conn:
+        plays, _ = recommend._play_evidence(conn, "you", {md5: {"sr": 4.0}})
+    assert len(plays) == 1
+    assert plays[0]["miss_rate"] == 5 / 200

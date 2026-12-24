@@ -162,10 +162,10 @@ def _family_rows(results, min_n=MIN_FAMILY_N, radius=None):
     return sorted(out, key=lambda d: -d["n"])
 
 
-def _sliders(bm, scale):
+def _sliders(bm, scale, n_objects=None):
     """Character of the map's sliders: how far and how fast the cursor must go."""
     rows = []
-    for o in bm.hit_objects():
+    for o in bm.hit_objects()[:n_objects]:
         if type(o).__name__ != "Slider":
             continue
         # pixel_length is absent on some parsed sliders; length is always there
@@ -337,7 +337,7 @@ def build_profile(results, bm=None, scale=1.0, windows=None, radius=None,
     return {
         "rate": _rate(results, windows),
         "composition": _family_rows(results, radius=radius),
-        "sliders": _sliders(bm, scale) if bm is not None else {"n": 0},
+        "sliders": _sliders(bm, scale, len(results)) if bm is not None else {"n": 0},
         "stamina": _stamina(results),
         "chains": _chains(results),
         "timing_by_family": _timing_by_family(results),

@@ -90,9 +90,11 @@ def lead(run: dict, metrics: dict, unreached: int | None = None,
     if run.get("failed"):
         seen = sum(v for v in counts.values() if isinstance(v, (int, float)))
         at = (f" after {seen:.0f} of {_s(n_map, 'object')}" if seen and n_map else "")
-        return {"parts": [("This run failed", True), (
-            f"{at}. The counts above cover the part you played. The pattern table and the "
-            f"chart also count {_never_reached(unreached)} as misses.", False)],
+        detail = ("The analysis covers only the part you played. The boundary is approximate."
+                  if metrics.get("played_only") else
+                  f"The counts above cover the part you played. The pattern table and the "
+                  f"chart also count {_never_reached(unreached)} as misses.")
+        return {"parts": [("This run failed", True), (f"{at}. {detail}", False)],
                 "todo": "Reach the end once, with No Fail if you need it. A full run shows "
                         "which section costs you the most.", "how": None}
     if run.get("is_relax"):
@@ -228,7 +230,7 @@ def build(conn, page: dict, tab: str | None = None) -> dict:
     page["attempts"], page["me"] = attempts, me
     page["versus"] = _versus(me, attempts)
     page["lead"] = lead(me, page["metrics"], page["unreached"], boards.missed(page["objects"]))
-    if me.get("failed") and page["target"]:
+    if me.get("failed") and not page["metrics"].get("played_only") and page["target"]:
         # the worst pattern would be whatever the end of the map is made of
         who = _never_reached(page["unreached"])
         page["target"] = {**page["target"], "note": {

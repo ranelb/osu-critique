@@ -422,10 +422,10 @@ def _run_row(name, m):
     pp = m.get("pp") or {}
     return {
         "map": name,
-        "acc_pct": round(100 * m["accuracy"], 1),
-        "ur": round(m["ur"], 1),
-        "mean_ms": round(h.get("mean", 0.0), 1),
-        "aim_r": round(m["aim_px"].get("mean_norm", 0.0), 2),
+        "acc_pct": round(100 * m["accuracy"], 1) if m["accuracy"] is not None else "-",
+        "ur": round(m["ur"], 1) if m["ur"] is not None else "-",
+        "mean_ms": f"{h['mean']:+.1f}" if h.get("mean") is not None else "-",
+        "aim_r": f"{m['aim_px']['mean_norm']:.2f}" if m["aim_px"].get("mean_norm") is not None else "-",
         "arrive_r": (round(am["mean"], 2) if am.get("mean") is not None else "-"),
         "reversal_pct": (round(100 * rev["non300_rate"], 1)
                          if rev and rev["non300_rate"] is not None else "-"),
@@ -456,12 +456,12 @@ def build_multi_user_message(rows, profile=None, notes=None):
                  "dense% | stream% | jump% | bigjump% | reversal% | Q1-Q4 miss | "
                  "effSR | pp | status | cliff | cascade | flag |")
     lines.append("|" + "---|" * 21)
-    for name, m in sorted(rows, key=lambda r: r[1]["accuracy"]):
+    for name, m in sorted(rows, key=lambda r: r[1]["accuracy"] or 0):
         r = _run_row(name, m)
         q = ",".join(str(x) for x in r["quarter_miss"]) if r["quarter_miss"] else "-"
         lines.append(
-            f"| {r['map'][:40]} | {r['acc_pct']} | {r['ur']} | {r['mean_ms']:+.1f} "
-            f"| {r['aim_r']:.2f} | {r['arrive_r']} | {r['miss']} | {r['whiffs']} "
+            f"| {r['map'][:40]} | {r['acc_pct']} | {r['ur']} | {r['mean_ms']} "
+            f"| {r['aim_r']} | {r['arrive_r']} | {r['miss']} | {r['whiffs']} "
             f"| {r['dense_miss_pct']} "
             f"| {r['stream_miss_pct']} | {r['jump_miss_pct']} | {r['bigjump_miss_pct']} "
             f"| {r['reversal_pct']} | {q} | {r['eff_sr']} | {r['pp']} "

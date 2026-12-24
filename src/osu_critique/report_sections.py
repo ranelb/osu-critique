@@ -82,15 +82,19 @@ def sections(metrics: dict, baseline: dict | None = None) -> list[dict]:
     # -- headline ------------------------------------------------------------
     ur = metrics.get("ur")
     ur_text = f"{ur:.1f} ({ur_verdict(ur)})" if ur is not None else "n/a"
+    acc = metrics["accuracy"]
+    acc_text = f"{acc * 100:.1f}%" if acc is not None else "n/a"
     headline = [
-        note(f"Accuracy {metrics['accuracy'] * 100:.1f}% | UR {ur_text} | "
+        note(f"Accuracy {acc_text} | UR {ur_text} | "
              f"{recorded.get('300', 0)}x300 / {recorded.get('100', 0)}x100 / "
              f"{recorded.get('50', 0)}x50 / {recorded.get('miss', 0)}x miss | "
              f"max combo {metrics.get('max_combo')}", "headline"),
     ]
     if tb.get("note"):
         headline.append(note(f"TIME BASE: {tb['note']}", "warn"))
-    if trust and not trust.get("trustworthy", True):
+    if metrics.get("played_only") and not trust.get("trustworthy") and not trust.get("abs_delta_total"):
+        headline.append(note("TRUST: the played part could not be verified.", "bad"))
+    elif trust and not trust.get("trustworthy", True):
         headline.append(note(
             f"TRUST: judgement differs from the game on {trust.get('abs_delta_total')} "
             f"of {trust.get('judged')} objects "
@@ -98,8 +102,10 @@ def sections(metrics: dict, baseline: dict | None = None) -> list[dict]:
             f"{trust.get('abs_delta_pct', 0):.1f}%) — treat per-pattern numbers as "
             f"approximate.", "bad"))
     if metrics.get("failed_play"):
-        headline.append(note("NOTE: this was a failed play (ended before the map "
-                             "finished).", "warn"))
+        detail = ("Only the played part is analysed. The boundary is approximate."
+                  if metrics.get("played_only") else
+                  "The tables include objects never reached as misses.")
+        headline.append(note(f"NOTE: this was a failed play. {detail}", "warn"))
     if metrics.get("map_version_mismatch"):
         headline.append(note("NOTE: replay/map timing mismatch detected; analysis "
                              "unreliable past the replay end.", "warn"))
@@ -355,8 +361,11 @@ def sections(metrics: dict, baseline: dict | None = None) -> list[dict]:
               f"{d['std_err']:.1f} ms" if d.get("std_err") is not None else "—"]
              for p, d in sorted(pat.items(), key=lambda kv_: -kv_[1]["n"])])]
         from .metrics.profile import primary_target
-        best = primary_target(prof, metrics.get("n_objects", 0)) if prof else None
-        if best:
+        best = (primary_target(prof, metrics.get("n_objects", 0))
+                if prof and not metrics.get("failed_play") else None)
+        if metrics.get("failed_play"):
+            items.append(note("No primary target for a failed run.", "warn"))
+        elif best:
             items.append(note(
                 f"Primary target: {labels.name(best['family'])} — {best['non300']} of {best['n']} "
                 f"objects off 300 ({best['non300_rate'] * 100:.1f}%, "
