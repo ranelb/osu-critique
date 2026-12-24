@@ -53,6 +53,33 @@ def count_distance(detected, recorded):
             + 0.5 * abs(detected["300"] - recorded["300"]))
 
 
+def failed_object_count(replay, meta, judged, total):
+    """Return a map-order prefix length, or None for a completed replay.
+
+    The header counts one judgement per head. Frames can continue after death
+    and life samples are optional. A rank resolves even a last-object fail.
+    Keep the old two-object allowance for ambiguous legacy headers.
+    """
+    rank = (meta or {}).get("rank")
+    if rank == "F":
+        return min(judged, total)
+    if rank or replay.no_fail:
+        return None
+    life = replay.life_bar_graph
+    if judged < total - 2 or (judged < total and life and life[-1][1] == 0):
+        return judged
+    return None
+
+
+def played_objects(objs, limit, meta, last_frame):
+    """Return the objects to judge and whether their timing looks inconsistent."""
+    # A recorded F explains an early end. For inferred failures keep the
+    # whole-map version check, since a different map can also look short.
+    played = objs if limit is None else objs[:limit]
+    expected = played if (meta or {}).get("rank") == "F" else objs
+    return played, bool(expected) and expected[-1]["t"] > last_frame + 1000
+
+
 def build_trust(detected, recorded, scale, mod_scale_value, judged,
                 map_version_mismatch, failed_play, relax=False):
     """How far the judgement can be trusted on this play.
@@ -64,7 +91,6 @@ def build_trust(detected, recorded, scale, mod_scale_value, judged,
     """
     deltas = {k: detected[k] - recorded[k] for k in ("300", "100", "50", "miss")}
     abs_total = sum(abs(v) for v in deltas.values())
-    judged = max(1, judged)
     miss_tol = max(3.0, 0.02 * judged)
     total_tol = max(5.0, 0.05 * judged)
     within = abs(deltas["miss"]) <= miss_tol and abs_total <= total_tol
@@ -73,9 +99,9 @@ def build_trust(detected, recorded, scale, mod_scale_value, judged,
         notes.append(f"judgement differs from the game on {abs_total} of {judged} "
                      f"objects (miss {deltas['miss']:+d})")
     if map_version_mismatch:
-        notes.append("replay ends before the map does - only the played part is analysed")
+        notes.append("replay ends before the map does or the map version differs")
     if failed_play:
-        notes.append("failed play - only the played part is analysed")
+        notes.append("failed play - only the played part is analysed, with an approximate boundary")
     if relax:
         notes.append("relax/autopilot: the game taps, so press-time aim is not "
                      "meaningful - read the cursor-arrival aim block (aim_mode) "
@@ -83,7 +109,7 @@ def build_trust(detected, recorded, scale, mod_scale_value, judged,
     return {
         "count_deltas": deltas,
         "abs_delta_total": abs_total,
-        "abs_delta_pct": 100.0 * abs_total / judged,
+        "abs_delta_pct": 100.0 * abs_total / max(1, judged),
         "judged": judged,
         "miss_tolerance": miss_tol,
         "total_tolerance": total_tol,
@@ -91,7 +117,7 @@ def build_trust(detected, recorded, scale, mod_scale_value, judged,
         "calibrated_scale": scale,
         "mod_scale": mod_scale_value,
         "scale_overridden": bool(scale != mod_scale_value),
-        "trustworthy": bool(within and not map_version_mismatch and not failed_play),
+        "trustworthy": bool(judged and within and not map_version_mismatch),
         "notes": notes,
     }
 
@@ -239,22 +265,33 @@ def analyze(replay_path, map_path, tag="run", do_charts=False,
     judged_total = sum(recorded.values())
     n_map_objects = len(bm.hit_objects())
 
-    # try candidate time scales (mod-based first), keep the one whose detected
-    # miss count agrees best with the recorded miss count. Losing candidates
+    limit = failed_object_count(r, score_meta, judged_total, n_map_objects)
+    failed_play = limit is not None
+
+    last_frame_t = float(times[-1]) if len(times) else 0.0
+    # Calibrate on the same prefix at every scale. Losing candidates
     # are dropped immediately so only one full result set is ever retained.
     candidates = [player_scale, 1.0]
     best = None
     for scale in dict.fromkeys(candidates):  # dedupe, keep order
         objs = build_objects(bm, scale, hard_rock=r.hard_rock)
         w300, w100, w50 = od_windows(od, scale)
+        objs, mismatch = played_objects(objs, limit, score_meta, last_frame_t)
+        candidate_presses = presses
+        candidate_times = press_times
+        if failed_play:
+            end = objs[-1]["t"] + w50 if objs else 0
+            candidate_presses = [p for p in presses if p[0] <= end] if objs else []
+            candidate_times = press_times[:len(candidate_presses)]
         search = MISS_WINDOW_MS * scale
-        results, detected, whiffed = judge(objs, frames, times, presses,
-                                           press_times, w300, w100, w50,
+        results, detected, whiffed = judge(objs, frames, times, candidate_presses,
+                                           candidate_times, w300, w100, w50,
                                            radius, search, hit_tol,
                                            spinner_od=od, scale=scale,
                                            **({"guard": guard} if guard is not None else {}))
         badness = count_distance(detected, recorded)
-        cand = {"scale": scale, "objs": objs, "results": results,
+        cand = {"mismatch": mismatch, "presses": candidate_presses,
+                "scale": scale, "objs": objs, "results": results,
                 "detected": detected, "whiffed": whiffed, "badness": badness,
                 "w300": w300, "w100": w100, "w50": w50}
         if best is None or badness < best["badness"]:
@@ -267,17 +304,16 @@ def analyze(replay_path, map_path, tag="run", do_charts=False,
                                            best["detected"], best["whiffed"])
     whiffed_presses = whiff_info["n"]
     scale = best["scale"]
+    presses = best["presses"]
+    map_version_mismatch = best["mismatch"]
     w300, w100, w50 = best["w300"], best["w100"], best["w50"]
     del best
     if scale != player_scale:
         print(f"!! calibrated time scale: mod-scale {player_scale:.3f} -> {scale:.3f} "
               f"(mod flag may be misleading)", file=sys.stderr)
 
-    # version sanity: the map's last object must not be far beyond the replay end
-    last_frame_t = float(times[-1]) if len(times) else 0.0
-    last_obj_t = float(objs[-1]["t"]) if objs else 0.0
-    map_version_mismatch = bool(objs) and last_obj_t > last_frame_t + 1000
-    failed_play = bool(objs) and judged_total < n_map_objects - 2
+    if failed_play and r.beatmap_md5 and r.beatmap_md5 != beatmap_md5:
+        map_version_mismatch = True
 
     trust = build_trust(detected, recorded, scale, player_scale, judged_total,
                         map_version_mismatch, failed_play,
@@ -303,7 +339,7 @@ def analyze(replay_path, map_path, tag="run", do_charts=False,
     aims = np.array([x["aim"] for x in hits if x["aim"] is not None])
     aim_speed = aim_velocity([(x["cursor_speed"], x["aim"] / radius) for x in hits
                               if x["aim"] is not None])
-    acc = float(r.accuracy) if hasattr(r, "accuracy") else None
+    acc = float(r.accuracy) if judged_total and hasattr(r, "accuracy") else None
     ur = float(np.std(errs) * 10) if len(errs) else None
 
     add_pattern_labels(results, radius)
@@ -332,9 +368,9 @@ def analyze(replay_path, map_path, tag="run", do_charts=False,
                             windows={"300": w300, "100": w100, "50": w50},
                             radius=radius, time_factor=time_factor)
     regions = region_stats(results)
-    quarters = quarter_stats(results)
+    quarters = quarter_stats(results, include_last=failed_play)
 
-    slider_block = annotate_sliders(results, list(bm.hit_objects()), frames,
+    slider_block = annotate_sliders(results, bm.hit_objects()[:limit], frames,
                                     times, radius, scale,
                                     cursor_at=lambda t: cursor_at(frames, times, t))
     segs = stream_stats(results)
@@ -349,7 +385,7 @@ def analyze(replay_path, map_path, tag="run", do_charts=False,
     else:
         hr_ez = "HR" if r.hard_rock else ("EZ" if r.easy else "")
         attach_section_strains(results, section_strains(map_path, 1.0 / scale, hr_ez))
-        class_block = class_miss.build(results, n_map_objects)
+        class_block = class_miss.build(results, len(results))
     aim_block, aim_rows = (build_aim(objs, frames, times, radius,
                                      is_relax=is_relax)
                            if write_aim else (None, None))
@@ -358,7 +394,8 @@ def analyze(replay_path, map_path, tag="run", do_charts=False,
                                    is_relax=is_relax)
                      if write_autopsy else None)
     sequences = build_sequences(results)
-    truth = slider_truth(score_meta, slider_block)
+    # Lazer maximum_statistics includes tails beyond the fail.
+    truth = None if failed_play else slider_truth(score_meta, slider_block)
     records = object_records(results, radius)
 
     metrics = {
@@ -442,6 +479,9 @@ def analyze(replay_path, map_path, tag="run", do_charts=False,
         "class_miss": class_block,
     }
 
+    if failed_play:
+        metrics["played_only"] = True
+
     outdir = os.fspath(outdir)
     os.makedirs(outdir, exist_ok=True)
     out_json = os.path.join(outdir, f"{tag}_metrics.json")
@@ -498,9 +538,12 @@ def console_summary(metrics, out_json=None, out_objects=None):
     print(f"player={metrics['player']} mods={[k for k, v in metrics['mods'].items() if v]}")
     if metrics.get("map_version_mismatch"):
         print("!! WARNING: replay ends before map's last object (failed play or version mismatch)", file=sys.stderr)
-    print(f"acc={acc:.2%} max_combo={metrics['max_combo']}  |  recorded 300/100/50/miss={recorded}  detected={detected}")
+    acc_text = f"{acc:.2%}" if acc is not None else "n/a"
+    print(f"acc={acc_text} max_combo={metrics['max_combo']}  |  recorded 300/100/50/miss={recorded}  detected={detected}")
     tr = metrics.get("trust") or {}
-    if tr and not tr.get("trustworthy", True):
+    if metrics.get("failed_play"):
+        print("  ! failed play - only the played part is analysed")
+    if tr and not tr.get("trustworthy", True) and tr["abs_delta_total"]:
         print(f"  ! distrust: judgement differs from the game on {tr['abs_delta_total']} "
               f"of {tr['judged']} objects (miss {tr['count_deltas']['miss']:+d}) - "
               f"per-pattern numbers are approximate")

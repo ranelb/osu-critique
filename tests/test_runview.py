@@ -410,3 +410,16 @@ def test_the_note_form_comes_back_to_the_notes_tab(three):
     assert "late here" in panel(page, "annotations")
     assert r.headers["location"].endswith("?tab=notes")
     assert "1 on this run" in panel(page, "annotations")
+
+
+def test_played_only_failure_needs_no_whole_map_warning(out):
+    write(out, 1, 0.7, failed=True, miss=5)
+    edit(out, 1, lambda m: m.update(
+        played_only=True, n_objects=96, n_objects_map=120,
+        patterns={"flow": {"n": 96, "miss": 5, "miss_rate": 5 / 96}}))
+    objects(out, 1, 96, missed=(10, 30, 50, 70, 90))
+    html = get(out)
+    assert "covers only the part you played" in panel(html, "todo")
+    assert "never reached" not in text(html.split("<main", 1)[1])
+    assert "No primary target" in panel(html, "report")
+    assert "every miss on the playfield (5)" in panel(html, "boards")

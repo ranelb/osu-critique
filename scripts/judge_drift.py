@@ -25,6 +25,7 @@ a development tool, not something CI can run.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import sys
 from collections import Counter
@@ -39,7 +40,8 @@ from osu_critique.io.beatmap import (build_objects, circle_radius, cs_for,  # no
 from osu_critique.io.replay import (build_frames, find_presses, load_replay,  # noqa: E402
                                     read_score_meta)
 from osu_critique.metrics.assignment import EDGE_GUARD_MS, MISS_WINDOW_MS, classify, judge  # noqa: E402
-from osu_critique.report import build_trust, count_distance  # noqa: E402
+from osu_critique.report import (build_trust, count_distance, failed_object_count,  # noqa: E402
+                                 played_objects)
 
 GUARDS = (0.0, 0.5, 1.0, 1.5)
 
@@ -77,9 +79,12 @@ def measure(rp, mp):
     radius = circle_radius(cs_for(bm, r))
     rec = {"300": r.count_300, "100": r.count_100, "50": r.count_50,
            "miss": r.count_miss}
+    judged = sum(rec.values())
+    limit = failed_object_count(r, meta, judged, len(bm.hit_objects()))
     best = None
     for scale in dict.fromkeys([player_scale, 1.0]):
         objs = build_objects(bm, scale, hard_rock=r.hard_rock)
+        objs, mismatch = played_objects(objs, limit, meta, float(times[-1]) if len(times) else 0)
         w = od_windows(od, scale)
         res, det, _ = judge(objs, frames, times, presses, press_times,
                             w[0], w[1], w[2], radius,
@@ -87,11 +92,14 @@ def measure(rp, mp):
                             spinner_od=od, scale=scale)
         d = count_distance(det, rec)
         if best is None or d < best["l1"]:
-            best = {"l1": d, "scale": scale, "w": w, "res": res, "det": det,
+            best = {"mismatch": mismatch, "l1": d, "scale": scale, "w": w, "res": res, "det": det,
                     "objs": objs}
-    judged = sum(rec.values())
+    mismatch = best["mismatch"]
+    if limit is not None and r.beatmap_md5:
+        with open(mp, "rb") as f:
+            mismatch = mismatch or hashlib.md5(f.read()).hexdigest() != r.beatmap_md5
     trust = build_trust(best["det"], rec, best["scale"], player_scale, judged,
-                        False, False, relax=False)
+                        mismatch, limit is not None, relax=False)
     n_spin = sum(1 for o in best["objs"] if o["kind"] == "Spinner")
     return {"rec": rec, "det": best["det"], "l1": best["l1"], "w": best["w"],
             "res": best["res"], "scale": best["scale"], "n_spin": n_spin,

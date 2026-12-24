@@ -1203,7 +1203,10 @@ def _aggregate(rows):
     print("\n================ AGGREGATE ================")
     print(f"{'map':<42} {'acc':>6} {'UR':>5} {'mean_ms':>7} {'early':>5} "
           f"{'aim_r':>5} {'miss':>4} {'whiff':>5} {'keysA/B':>7}  flag")
-    for m in sorted(rows, key=lambda r: r["accuracy"]):
+    for m in sorted(rows, key=lambda r: r["accuracy"] or 0):
+        if m["ur"] is None:
+            print(f"{m['map'][:42]:<42} no timed hits ({m['counts_recorded']['miss']} misses)")
+            continue
         h = m["hit_error_ms"]
         flag = "MISMATCH" if m.get("map_version_mismatch") else (
             "*" if m["counts_detected"]["miss"] > m["counts_recorded"]["miss"] + 5 else "")

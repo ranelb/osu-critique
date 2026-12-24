@@ -36,11 +36,31 @@ and now matches the game exactly.
 Even with it, a play can be honest about what it cannot know. `trust` carries
 `count_deltas` (the per-count difference), `within_tolerance` (miss within
 max(3, 2% of judged objects); the whole vector within max(5, 5%)), `notes` (why a
-play is not trustworthy: a failed play, a `map_version_mismatch`, relax) and the
+play needs care, including failures, map mismatches and Relax) and the
 calibration that was chosen. The console summary and the deterministic report
 state it before anything else is concluded. On a small number of plays the miss
 count still drifts (a dropped slider end is the remaining suspect); those stay
 `trustworthy: false` rather than being smoothed over.
+
+## Failed plays
+
+A lazer rank of F identifies a failure even on the last object. Without a
+rank, a shortfall of more than two judgements or a shortfall with a final zero
+life sample signals a possible failure, except with NoFail. An early last
+frame alone still signals a possible map mismatch.
+
+Each clock candidate judges the first `sum(counts_recorded.values())` objects
+in map order. Frames can continue after death and life samples can be absent.
+The total is known, but overlapping windows, note lock and slider ends can
+make the identities near the boundary approximate. The judge still assigns
+every grade independently. A verified failure checks replay timing against
+the last included head. Inferred failures retain the whole-map timing check.
+Empty plays and map mismatches stay untrusted. The count tolerances are unchanged.
+
+New failed metrics carry `played_only: true`. Their `n_objects` counts the
+analysed rows. The recommender keeps using `n_objects_map` for failed runs.
+The raw score block stays intact. The derived slider-tail comparison is omitted
+because the game's maximum covers the whole map.
 
 ## Edge cases and limitations
 

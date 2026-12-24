@@ -222,7 +222,7 @@ def _play_evidence(conn, player, values_by_md5) -> tuple[list, dict]:
     """
     rows = conn.execute(
         "SELECT beatmap_md5, accuracy, is_relax, failed, played_at, sr, "
-        "n_objects, counts_detected_json, counts_recorded_json "
+        "n_objects, n_objects_map, counts_detected_json, counts_recorded_json "
         "FROM plays WHERE player = ? AND accuracy IS NOT NULL "
         "ORDER BY played_at, run_id", (player,)).fetchall()
     plays, stats = [], {"runs": 0, "relax": 0, "no_map": 0, "no_misses": 0}
@@ -239,9 +239,11 @@ def _play_evidence(conn, player, values_by_md5) -> tuple[list, dict]:
         # the game's own recorded counts when the replay carries them: the frame
         # judge matches them exactly on ~64% of runs and over-counts misses by
         # ~0.3 pp on average — most of the 0.5 pp weakness gate
-        miss_rate = _miss_rate(row["n_objects"], row["counts_recorded_json"])
+        # Failed runs have always contributed misses per whole map here.
+        n = (row["n_objects_map"] or row["n_objects"]) if row["failed"] else row["n_objects"]
+        miss_rate = _miss_rate(n, row["counts_recorded_json"])
         if miss_rate is None:
-            miss_rate = _miss_rate(row["n_objects"], row["counts_detected_json"])
+            miss_rate = _miss_rate(n, row["counts_detected_json"])
         if miss_rate is None:
             stats["no_misses"] += 1
         plays.append({

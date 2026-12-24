@@ -33,8 +33,11 @@ def _consume_life_bar_graph(buffer):
     them. slider is pinned, so replacing the private function once is stable.
     """
     raw = _consume_string(buffer)
-    return [(datetime.timedelta(milliseconds=float(o)), float(v))
-            for o, v in (p.split("|") for p in raw.split(",") if p)]
+    try:
+        return [(datetime.timedelta(milliseconds=float(o)), float(v))
+                for o, v in (p.split("|") for p in (raw or "").split(",") if p)]
+    except (ValueError, OverflowError):
+        return []  # optional graph, never let a bad sample hide the replay
 
 
 if not hasattr(_slider_replay, "_consume_life_bar_graph"):  # pragma: no cover

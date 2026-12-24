@@ -11,6 +11,7 @@
 {% set aim = metrics.get('aim_px') or {} %}
 {% set tb = metrics.get('time_base') or {} %}
 {% set tr = metrics.get('trust') or {} %}
+{% set legacy_failed = me.failed and not metrics.get("played_only") %}
 {% set win = metrics.get('windows_ms') or {} %}
 {% set bm = beatmap or {} %}
 {% set name = bm.title_unicode or bm.title %}
@@ -65,10 +66,14 @@
   <div class="live-list" data-live-list="top">
   {% if not trust %}
   <div class="banner bad" data-live="trust">
+    {% if metrics.get("played_only") and not tr.get("abs_delta_total") %}
+    <b>The played part could not be verified.</b>
+    {% else %}
     <b>Judgement differs from the game.</b>
     {% if tr.get('judged') is not none %}{{ tr.get('abs_delta_total') }} of {{ tr.get('judged') }} objects disagree
     ({{ tr.get('abs_delta_pct') | num(1) }}%, miss {{ (tr.get('count_deltas') or {}).get('miss', 0) }}).{% endif %}
-    {% if me.failed %}The analysis counts {{ 'the %d objects' % unreached if unreached else 'objects' }} you never reached as misses.{% endif %}
+    {% if legacy_failed %}The analysis counts {{ 'the %d objects' % unreached if unreached else 'objects' }} you never reached as misses.{% endif %}
+    {% endif %}
     Every per-pattern number below is approximate: read the counts as the truth.
   </div>
   {% endif %}
@@ -110,7 +115,7 @@
               data-w300="{{ win.get('300') }}" data-w100="{{ win.get('100') }}" data-w50="{{ win.get('50') }}"{% if lead.hot %}
               data-hot="{{ lead.hot.first }}-{{ lead.hot.last }}"{% endif %}></canvas>
       <p class="key" aria-hidden="true"><i class="k-300"></i>300 <i class="k-100"></i>100 <i class="k-50"></i>50 <i class="k-miss"></i>miss</p>
-      {% if me.failed %}<p class="fineprint">{{ 'The last %d objects were' % unreached if unreached else 'Objects after the fail were' }} never reached. They are drawn as misses.</p>{% endif %}
+      {% if legacy_failed %}<p class="fineprint">{{ 'The last %d objects were' % unreached if unreached else 'Objects after the fail were' }} never reached. They are drawn as misses.</p>{% endif %}
       <details class="more"><summary>how to read this</summary><p class="fineprint">Each dot is a judged object: above the line you hit late, below
         it early. The bands are the hit windows{% if win.get('300') is number %} (±{{ win.get('300') | num(1) }} ms for a 300){% endif %}. A miss has no hit error, so
         it is a red mark along the top.</p></details>
@@ -167,7 +172,7 @@
     {% if boards.heat and me.miss is not none and me.miss != boards.heat | length %}
     <p class="fineprint">The game counted {{ me.miss }} miss{{ '' if me.miss == 1 else 'es' }}. The replay model finds {{ boards.heat | length }}, and these are the model's.</p>
     {% endif %}
-    {% if me.failed %}
+    {% if legacy_failed %}
     <p class="fineprint">{% if unreached %}This tab leaves out the {{ unreached }} objects you never reached.{% else %}Objects you never reached count as misses here.{% endif %}</p>
     {% endif %}
     <div class="boardrow">
@@ -238,7 +243,7 @@
     <p class="fineprint">… and {{ n_interesting - table_limit }} more below.</p>
     {% endif %}
     <details class="all-objects" id="all-objects-details">
-      <summary>The whole map, object by object <span class="count">{{ n_objects }}</span></summary>
+      <summary>{{ "The played part" if metrics.get("played_only") else "The whole map" }}, object by object <span class="count">{{ n_objects }}</span></summary>
       <div id="object-table"></div>
     </details>
     {% else %}
@@ -290,7 +295,7 @@
            target="_blank" rel="noopener" aria-label="open the report as plain text">text</a>
       </span>{% endif %}</h2>
     {% if tb.get('note') %}<p class="notice">time base: {{ tb.get('note') }}</p>{% endif %}
-    {% if me.failed and n_report_sections %}<p class="notice">This run failed. The tables count {{ 'the %d objects' % unreached if unreached else 'objects' }} you never reached as misses, so do not read a worst pattern from them.</p>{% endif %}
+    {% if legacy_failed and n_report_sections %}<p class="notice">This run failed. The tables count {{ 'the %d objects' % unreached if unreached else 'objects' }} you never reached as misses, so do not read a worst pattern from them.</p>{% endif %}
     {% if n_report_sections %}
     <div class="rsections">
     {% for s in report_sections %}
