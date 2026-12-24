@@ -1,0 +1,7 @@
+{#- "digest now", on either tab: `here` is where the reader lands afterwards. -#}
+{% macro digest_form(here, accent=False) -%}
+<form method="post" action="/feed/digest" class="digest-form">
+  <input type="hidden" name="next" value="{{ here }}">
+  <button type="submit" class="shb{{ ' accent' if accent }}"{% if digesting %} disabled{% endif %}><span>{{ 'digest running…' if digesting else 'digest now' }}</span></button>
+</form>
+{%- endmacro %}

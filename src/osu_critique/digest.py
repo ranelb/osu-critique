@@ -262,10 +262,11 @@ def _export_mtimes() -> list[float]:
     """mtime of every exported .osr (one stat per file, no parsing)."""
     from .config import lazer_exports
 
-    directory = Path(lazer_exports())
-    if not directory.is_dir():
+    try:
+        with os.scandir(lazer_exports()) as entries:
+            return [_mtime(e.path) for e in entries if e.name.endswith(".osr")]
+    except OSError:
         return []
-    return [_mtime(p) for p in directory.glob("*.osr")]
 
 
 def _known_replay_md5(out: Path) -> set[str]:
@@ -654,7 +655,8 @@ def pending(outdir=None) -> dict:
     ``exported``: exported .osr files newer than the ingest watermark (one stat
     per file, no parsing, so a re-export of a known replay counts too: the
     wording says "exported", not "new plays"). ``failed``: replays queued for
-    retry. ``last``: the newest digest's ingest stats, for its health line.
+    retry. ``last``: the newest digest's ingest stats, its health line and the
+    reason its export failed, if it did.
     """
     from .config import outdir as _outdir
 
@@ -673,7 +675,8 @@ def pending(outdir=None) -> dict:
             if isinstance(doc, dict):
                 last = {"stem": path.stem, "generated": doc.get("generated"),
                         "ingest": doc.get("ingest") or {},
-                        "health": live_health(doc.get("ingest"), out)}
+                        "health": live_health(doc.get("ingest"), out),
+                        "export_error": export_error(doc)}
                 break
     return {"exported": exported, "failed": len(failed),
             "failed_kinds": sorted({v.split(":", 1)[0] for v in failed.values()}),

@@ -1,0 +1,229 @@
+{#- The sessions tab: song select over your own history. Every session of this
+    page of the list is a group, its plays are the panels; the left column is
+    the picked play's session and the play itself. Everything is a ?session= /
+    ?play= link without script. -#}
+{% from "partials/map_bits.html" import mod_pills, rank_pill, acc_source with context %}
+{% from "partials/osu.html" import open_in_osu with context %}
+{% from "partials/digest_form.html" import digest_form with context %}
+{% set newest = pending.last or {} %}
+{% set waiting = pending.exported or pending.failed %}
+{% macro s(n, word) %}{{ n }} {{ word }}{{ '' if n == 1 else 's' }}{% endmacro %}
+{% macro pick_href(p) %}/feed?play={{ p.run_id }}{{ '&amp;all=1' | safe if show_all }}{% endmacro %}
+
+{% if open_note %}<p class="feed-note">{% include "partials/open_note.html" %}</p>{% endif %}
+
+<div class="panel feed-new{{ ' on' if waiting or n_new }}" id="feed-new">
+  <div>
+    {% if digesting %}
+    <p><b>A digest is running.</b> Reload in a minute to see what it added.</p>
+    {% elif waiting %}
+    <p><b>Plays can be missing below:</b>
+      {% if pending.exported %}{{ s(pending.exported, 'replay') }} exported since the last digest {{ 'is' if pending.exported == 1 else 'are' }} not read yet{% endif %}
+      {%- if pending.exported and pending.failed %}, and {% endif %}
+      {%- if pending.failed %}{{ s(pending.failed, 'replay') }} that could not be read {{ 'is' if pending.failed == 1 else 'are' }} queued for another try{% endif %}.</p>
+    {% elif n_new %}
+    <p><b>{{ s(n_new, 'play') }}</b> {{ 'is' if n_new == 1 else 'are' }} analysed but not in a digest yet.</p>
+    {% else %}
+    <p>No new replays since the last digest.</p>
+    {% endif %}
+    {% if newest.health or newest.export_error %}
+    <p class="health">
+      {% if newest.health %}<b>⚠ Last digest: {{ newest.health }}.</b>
+      {% if newest.ingest.first_error %}<span class="fineprint">First error: <code>{{ newest.ingest.first_error }}</code></span>{% endif %}{% endif %}
+      {% if newest.export_error %}<b>⚠ Export from osu! failed</b>, so newer plays may be missing.
+      <span class="fineprint">{{ newest.export_error }}</span>{% endif %}
+      <a href="/feed?tab=digests" data-tab-go="digests">see the digest →</a>
+    </p>
+    {% endif %}
+    <p class="fineprint">A digest {{ 'asks osu! for your new plays, ' if export_enabled else 'reads the replays you exported, ' }}analyses them and sums them up. It can take a minute.</p>
+  </div>
+  {{ digest_form('/feed', waiting or n_new) }}
+</div>
+
+{% if note %}<p class="feed-note" role="status">{{ note }}</p>{% endif %}
+
+{% if not sessions %}
+<div class="panel" id="no-sessions">
+  <h2>No sessions yet</h2>
+  <p class="muted">{% if undated %}{{ s(undated, 'play') }} on record, but none of them says when it was
+    played, so there is nothing to put into sessions. They are on <a href="/maps">maps</a>.
+    {% else %}No play has been analysed. Export replays from osu! and press “digest now”.{% endif %}</p>
+</div>
+{% else %}
+
+<div class="feed-bar">
+  <p><b>{{ player }}</b> · {{ s(total, 'session') }}{% if n_players > 1 %}
+    <span class="muted">· {{ n_players }} players in the data, one shown; change it in <a href="/settings">settings</a></span>{% endif %}</p>
+  {% if pages > 1 %}
+  <form method="get" action="/feed" class="feed-month">
+    <label for="month">month</label>
+    <select name="month" id="month">
+      {% for m, n in months %}<option value="{{ m }}"{% if m == month %} selected{% endif %}>{{ m | month_name }} ({{ n }})</option>{% endfor %}
+    </select>
+    <button type="submit" class="shb"><span>go</span></button>
+  </form>
+  {% endif %}
+</div>
+
+{% macro pager() %}
+{% if pages > 1 %}
+<nav class="feed-pager" aria-label="pages of sessions">
+  {% if page > 1 %}<a class="shb" href="/feed{{ '?page=' ~ (page - 1) if page > 2 }}" rel="prev"><span>← newer</span></a>{% else %}<span class="shb off" aria-hidden="true"><span>← newer</span></span>{% endif %}
+  <span class="muted">{{ first }}{{ '–' ~ last if last > first }} of {{ total }}</span>
+  {% if page < pages %}<a class="shb" href="/feed?page={{ page + 1 }}" rel="next"><span>older →</span></a>{% else %}<span class="shb off" aria-hidden="true"><span>older →</span></span>{% endif %}
+</nav>
+{% endif %}
+{% endmacro %}
+
+<div class="feed-ss" data-ss="play" data-ss-hold>
+<div class="pick" id="browse">
+  <div class="pick-bg{{ ' sharp' if settings and not settings.blur }}" aria-hidden="true" data-ss-bg
+       style="background-image: url('/api/cover/{{ picked.beatmap_md5 }}?size=hero')"></div>
+  <div class="ss">
+    <div class="feed-left">
+      {# ------------------------------------------ how the session went -- #}
+      <div class="spanes" id="session-panes">
+      {% for one in sessions %}{% set st = one.story %}
+      <section class="spane" data-session="{{ one.id }}"{% if one is not sameas open %} hidden{% endif %} aria-label="session of {{ one.day }}">
+        <div class="wedge twedge">
+          <h2 class="twedge-title">{{ one.day }}</h2>
+          <div class="twedge-artist">{{ one.hours }}</div>
+          <div class="stat-pills">
+            <span class="stat-pill">{{ s(one.n_runs, 'play') }}</span>
+            <span class="stat-pill">{{ s(one.maps, 'map') }}</span>
+            {% if one.minutes %}<span class="stat-pill" title="from the first play to the last">{{ one.minutes }} min</span>{% endif %}
+            {% if one.n_best %}<span class="stat-pill" title="higher accuracy than every earlier completed play of the same map with the same mods">{{ s(one.n_best, 'new best') }}</span>{% endif %}
+          </div>
+        </div>
+        <div class="wedge mwedge">
+          {% if st.lead %}<p class="lead">{{ st.lead }}</p>{% endif %}
+          {% if st.thin %}<p class="s-thin">{{ st.thin }}</p>{% endif %}
+          {% for n in st.notes %}
+          <p class="s-note"><b class="{{ n.tone }}">{{ n.label }}:</b>
+            <a href="/feed?play={{ n.run.run_id }}" data-ss-pick="{{ n.run.run_id }}">{{ n.run.map }}</a>, {{ n.text }}.</p>
+          {% endfor %}
+          {% if st.next %}<p class="s-note"><b>Next:</b> play the hardest one again.
+            <a href="/map/{{ st.next.beatmap_md5 }}?run={{ st.next.run_id }}">What to work on there →</a></p>{% endif %}
+          {% if one.plays | length > 1 %}
+          <div class="plays" aria-label="plays in this session, oldest first">
+            {% for p in one.plays | reverse %}
+            <a href="{{ pick_href(p) }}" data-ss-pick="{{ p.run_id }}" class="{{ (p.miss.tone if p.miss and not p.unscored) or 'none' }}{{ ' on' if p is sameas picked }}"
+               style="--h: {{ p.h }}%" title="{{ p.clock }} · {{ p.title }} · {{ p.accuracy | pct }}" aria-label="{{ p.clock }}, {{ p.title }}, {{ p.accuracy | pct }}"><i></i></a>
+            {% endfor %}
+          </div>
+          {% endif %}
+          {% if one.accuracy is not none or not st.thin %}
+          <dl class="s-nums">
+            {% if one.accuracy is not none %}<div><dt>average accuracy</dt><dd>{{ one.accuracy | pct }}</dd><dd>{{ s(one.accuracy_n, 'play') }}</dd></div>{% endif %}
+            {% for key, label in [('miss', 'misses'), ('timing', 'timing')] %}{% set b = one.summary[key] %}
+            {% if b.enough %}<div title="the middle play of the session; 50% is your usual"><dt>{{ label }}</dt><dd>{{ b.pct | num(0) }}%</dd><dd>of similar plays beaten, {{ s(b.n, 'play') }}</dd></div>{% endif %}
+            {% endfor %}
+          </dl>
+          {% endif %}
+          {% if one.left_out and one.n_scored %}<p class="s-small">{{ one.left_out }}</p>{% endif %}
+          {% if one.ask %}<p class="s-small"><a href="/ask?{{ one.ask }}">ask about this session →</a></p>{% endif %}
+        </div>
+      </section>
+      {% endfor %}
+      </div>
+
+      {# --------------------------------------------------- the picked play -- #}
+      <section class="rhead" id="result" aria-label="the selected play">
+        {% set p = picked.shown %}
+        {% include "partials/result_rings.html" %}
+        <div class="r-main">
+          <p class="r-acc-n"><span data-roll="acc" data-digits="2">{{ '%.2f' | format((p.accuracy or 0) * 100) }}</span><small>%</small></p>
+          <p class="r-kind">classic accuracy</p>
+        </div>
+        <div class="r-panes">
+          {% for one in sessions %}{% for p in one.plays %}
+          <div class="ss-detail" data-ss-for="{{ p.run_id }}" data-ss-cover="/api/cover/{{ p.beatmap_md5 }}?size=hero"{% if p is not sameas picked %} hidden{% endif %}>
+            <h3 class="pp-t" title="{{ p.title }}">{{ p.title }}</h3>
+            <p class="r-cap" title="{{ p.artist or '' }}{{ ' [' ~ p.version ~ ']' if p.version }}">{% if p.sr %}<span class="sr-pill" style="--dc: {{ p.sr | star_colour }}; --di: {{ p.sr | star_ink }}">{{ p.sr | num(2) }}</span> {% endif %}{% if p.version %}<b>{{ p.version }}</b> {% endif %}{{ p.artist or '' }}</p>
+            <p class="r-mods">{{ mod_pills(p.mod_pills) }}<span>{{ p.clock }}, play {{ p.no }} of {{ p.of }}</span>{% if p.new_best %}<b class="good">new best</b>{% endif %}</p>
+            {{ acc_source(p.grade) }}
+            <p class="r-note">
+              {%- if p.unscored == 'failed' %}Failed{% if p.reached and p.n_map %} after {{ p.reached }} of {{ p.n_map }} objects; the accuracy covers those{% endif %}. Not compared with other plays.
+              {%- elif p.unscored == 'relax' %}Played with Relax or Autopilot, so it is not compared.
+              {%- elif p.unscored %}The hit counts worked out here differ from the game's, so it is not compared.
+              {%- elif p.miss and p.timing and p.miss.pct is none and p.timing.pct is none %}Too few similar plays to compare it with ({{ p.miss.n }} of {{ min_band }}).
+              {%- else %}
+                {%- for c, good, few in [(p.miss, 'Fewer misses than', 'misses'), (p.timing, 'Steadier timing than', 'timing')] if c %}
+                {% if c.pct is none %}Too few similar plays to compare {{ few }} ({{ c.n }} of {{ min_band }}).{% else %}{{ good }} <b class="{{ c.tone or '' }}">{{ [c.pct, 99 if c.pct < 100 else 100] | min | num(0) }}%</b> of {{ c.n }} similar plays.{% endif %}
+                {%- endfor %}
+              {%- endif %}</p>
+            <div class="pp-go">
+              <a class="shb r-open" href="/run/{{ p.run_id }}" data-ss-role="run"><span>open run →</span></a>
+              {% if p.known %}<a class="shb r-open" href="/map/{{ p.beatmap_md5 }}?run={{ p.run_id }}" data-ss-role="map"><span>map →</span></a>{% endif %}
+              {% if p.in_osu %}{{ open_in_osu(p.beatmap_md5, '/feed?play=' ~ p.run_id) }}{% elif p.no_file %}<span class="r-cap">the map file is missing</span>{% endif %}
+            </div>
+          </div>
+          {% endfor %}{% endfor %}
+        </div>
+        {% set p = picked.shown %}
+        {% include "partials/result_stats.html" %}
+      </section>
+    </div>
+
+    {# ---------------------------------------------- sessions and plays -- #}
+    <div class="feed-right">
+    {{ pager() }}
+    <div class="carousel" data-ss-list aria-label="sessions and their plays; arrow keys move the selection">
+      {% for one in sessions %}{% set is_open = one is sameas open %}
+      <a class="cp grp{{ ' open' if is_open }}" href="/feed?session={{ one.id }}" data-ss-group="{{ one.id }}"
+         data-ss-pick="{{ one.plays[0].run_id }}" aria-expanded="{{ 'true' if is_open else 'false' }}">
+        <span class="cp-chev" aria-hidden="true"></span>
+        <span class="cp-gt">{{ one.day }} <small>{{ one.hours }}</small></span>
+        <span class="cp-cnt">{{ s(one.n_runs, 'play') }}</span>
+      </a>
+      {% for p in one.plays %}
+      <a class="cp set play{{ ' exp' if p is sameas picked }}" href="{{ pick_href(p) }}" data-ss-pick="{{ p.run_id }}"
+         data-ss-item="{{ p.run_id }}" data-ss-in="{{ one.id }}" data-run="{{ p.roll }}"
+         {% if p is sameas picked %}aria-current="true"{% endif %}{% if not is_open %} hidden{% endif %}>
+        <span class="cp-cov" style="--cover: url('/api/cover/{{ p.beatmap_md5 }}?size=card')"></span>
+        <span class="cp-strip" aria-hidden="true">›</span>
+        <span class="cp-txt">
+          <span class="cp-tt">{{ p.title }}</span>
+          <span class="cp-aa">{% if p.version %}[{{ p.version }}] {% endif %}{{ p.artist or '' }}</span>
+          <span class="cp-bot"><span>{{ p.clock }}</span>{{ mod_pills(p.mod_pills) }}
+            <span>{{ p.accuracy | pct }}</span>{% if p.miss_count is not none %}<span class="{{ 'cp-miss' if p.miss_count }}">{{ p.miss_count }} miss</span>{% endif %}
+            {% if p.new_best %}<b class="cp-best">new best</b>{% elif p.unscored == 'counts differ' %}<b class="cp-best">counts differ</b>{% endif %}</span>
+        </span>
+        {{ rank_pill(p.grade) }}
+      </a>
+      {% endfor %}
+      {% if one.hidden %}
+      <a class="cp grp cp-more" href="/feed?play={{ one.plays[0].run_id }}&amp;all=1" data-ss-in="{{ one.id }}"{% if not is_open %} hidden{% endif %}><span class="cp-gt">show the {{ s(one.hidden, 'older play') }} of this session</span></a>
+      {% endif %}
+      {% endfor %}
+      {% if page < pages %}<a class="cp grp cp-more" href="/feed?page={{ page + 1 }}"><span class="cp-gt">older sessions →</span></a>{% endif %}
+    </div>
+    </div>
+  </div>
+</div>
+
+{# the picked play while its panel is off screen (phones, short windows) #}
+<div class="r-dock" inert>
+  <span class="dock-t" data-dock-no>{{ picked.title }}</span>
+  <span class="rank rk-{{ picked.grade.key or 'none' }}{{ ' silver' if picked.grade.silver }}{{ ' est' if picked.grade.est }}" data-dock-rank>{{ picked.grade.letter }}</span>
+  <span><span data-roll="acc" data-digits="2">{{ '%.2f' | format((picked.accuracy or 0) * 100) }}</span>%</span>
+  <a class="shb" href="#result" data-dock-top><span>details ↑</span></a>
+  <a class="shb accent" href="/run/{{ picked.run_id }}" data-dock-open><span>open run →</span></a>
+</div>
+</div>
+
+<details class="panel more" id="how">
+  <summary>how sessions and comparisons work</summary>
+  <p class="fineprint">A session is a run of plays with less than {{ gap_minutes }} minutes between them, the
+    same rule as on the home page. Times are when a replay was saved{% if undated %}; {{ s(undated, 'play') }} without a
+    time {{ 'is' if undated == 1 else 'are' }} in no session{% endif %}.</p>
+  <p class="fineprint">“Similar plays” are your own earlier ones with the same kind of mods and a star rating in the
+    same half-star step. A play is compared once there are {{ min_band }} of them. A session gets a verdict from
+    {{ min_session }} compared plays on: it is the middle one of them, so half of the session did better. 50% is your usual.</p>
+  <p class="fineprint">Plays with Relax or Autopilot, failed plays, and plays whose hit counts here differ from the
+    game's stay in the list but are left out of every average and comparison. Accuracy is the classic one;
+    misses are the game's own count where the replay carries it.</p>
+  <p class="fineprint">The bars are the session's plays, oldest first: taller is a higher accuracy, from 60% up. Green had fewer
+    misses than most similar plays, red more; grey was not compared.</p>
+</details>
+{% endif %}

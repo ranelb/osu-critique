@@ -1,210 +1,39 @@
 {% extends "base.html" %}
-{% from "partials/rail.html" import rail with context %}
-{% block title %}feed · osu-critique{% endblock %}
-{% block main_class %}has-rail{% endblock %}
-{% block rail %}{{ rail(toc, 'digests') }}{% endblock %}
+{% from "partials/map_bits.html" import in_tabs with context %}
+{#- Two tabs, sessions and digests. A response holds the one it was asked for;
+    app.js:initFeed fetches the other from the same address when it is wanted,
+    and without script the tabs are plain links. -#}
+{% block title %}{{ tab }} · osu-critique{% endblock %}
+{% block main_class %}dash-main{% endblock %}
+{% block scripts %}<script src="/static/htmx.min.js" defer></script><script src="/static/app.js?v={{ asset_v }}" defer></script>{% endblock %}
+
+{% block overlay %}
+<header class="ohead">
+  <div class="ohead-title">
+    <span class="ohead-icon" aria-hidden="true"></span>
+    <div class="ohead-text">
+      <h1 class="ohead-name">sessions <b>and digests</b></h1>
+      <p class="hero-line">Plays less than {{ gap_minutes }} minutes apart are one session.</p>
+    </div>
+  </div>
+  <div class="tabs mtabs">
+    <nav class="tablist start" data-tabs="tab" aria-label="sessions and digests">
+      {% for id, href in [('sessions', '/feed'), ('digests', '/feed?tab=digests')] %}
+      <a href="{{ href }}" data-tab="{{ id }}"{% if tab == id %} aria-current="true"{% endif %}>{{ id }}</a>
+      {% endfor %}
+      <i class="tab-bar" aria-hidden="true"></i>
+    </nav>
+  </div>
+</header>
+{% endblock %}
+
 {% block body %}
-<section class="page-head feed-head">
-  <div>
-    <h1>feed</h1>
-    <p class="muted">
-      {% if n_new %}<b>{{ n_new }}</b> run{{ '' if n_new == 1 else 's' }} since your last digest
-      {% else %}Nothing new since your last digest{% endif %}
-      · deterministic, no model called.
-    </p>
-    <p class="fineprint"><b>digest now</b> {% if export_enabled %}asks osu! for your new
-      plays,{% else %}reads replays that are already exported,{% endif %} analyses them,
-      then writes a new one — that can take a minute.</p>
-    <p class="fineprint export-state">
-      {% if export_enabled and export_binary %}
-      export: <b class="pos">on</b> — the exporter runs before each digest
-      {% elif export_enabled and not export_binary %}
-      export: <b class="warn">on, but the exporter is missing</b> — install it with
-      <code>osu-critique export --install</code>, otherwise a digest only sees
-      replays exported by something else
-      {% else %}
-      export: <b class="warn">off</b> — a digest only reads replays you exported
-      yourself; set <code>"export": {"enabled": true}</code> or re-run
-      <code>osu-critique setup</code>
-      {% endif %}
-    </p>
-  </div>
-  <div class="feed-actions">
-    <span class="fineprint">{{ items | length }} digest{{ '' if items | length == 1 else 's' }}{% if n_empty %}
-      · {{ n_empty }} empty one{{ '' if n_empty == 1 else 's' }} hidden{% endif %}</span>
-    <form method="post" action="/feed/digest" id="digest-form">
-      <button type="submit" id="digest-run">digest now</button>
-    </form>
-  </div>
-</section>
-
-{% for item in items %}
-{% set d = item.data %}
-<article class="digest"{% if d %} id="digest-{{ loop.index }}"{% endif %}>
-  <header class="digest-head">
-    <span class="digest-date">{{ item.mtime | ts }}</span>
-    {% if d %}
-      <h2>{% if item.export_error and not d.n_runs %}export failed{% else %}{{ d.n_runs }} play{{ '' if d.n_runs == 1 else 's' }}
-        over {{ d.n_maps }} map{{ '' if d.n_maps == 1 else 's' }}{% endif %}</h2>
-      <p>since {{ d.window_label }}
-        {% if d.ingest and (d.ingest.analysed or d.ingest.failed) %}· {{ d.ingest.analysed or 0 }} replays ingested
-        ({{ d.ingest.known or 0 }} already known{% if d.ingest.failed %}, {{ d.ingest.failed }} failed{% endif %})
-        in {{ d.ingest.seconds }}s{% endif %}</p>
-    {% else %}
-      <h2>Digest</h2>
-      <p>older digest — text only</p>
-    {% endif %}
-  </header>
-
-  {% if item.health %}
-  <p class="health"><b>⚠ {{ item.health }}.</b>
-    {% if d.ingest.first_error %}<span class="fineprint">First error: <code>{{ d.ingest.first_error }}</code></span>{% endif %}
-    <span class="fineprint">The failed paths are in <code>digests/.failed</code>.</span></p>
-  {% endif %}
-
-  {% if item.export_error %}
-  <section class="panel">
-    <p><b class="warn">Export from osu! failed</b>, so newer plays may be missing.</p>
-    <p class="fineprint">{{ item.export_error }}</p>
+<article class="dash map feed" data-at="{{ tab }}">
+  {% for id in ('sessions', 'digests') %}
+  <section class="feedtab mp" id="{{ id }}" aria-label="{{ id }}" {{ in_tabs(id) }}
+    {%- if tab != id %} data-src="/feed?tab={{ id }}"{% endif %}>
+    {% if tab == id %}{% include "partials/feed_" ~ id ~ ".html" %}{% else %}<p class="muted">Loading…</p>{% endif %}
   </section>
-  {% endif %}
-
-  {% if not d %}
-  <details class="panel legacy">
-    <summary>read the text</summary>
-    <pre class="report">{{ item.text }}</pre>
-  </details>
-
-  {% elif not d.n_runs %}
-  {% if not item.export_error %}
-  <section class="panel">
-    <p class="muted">{% if item.health %}No play in this window could be read.{% else %}Nothing new in this window.{% endif %}</p>
-    {% if d.export_enabled %}
-    <p class="fineprint">osu! had no new scores to export since the last digest — nothing
-      was played, or the game was not running when the export ran.</p>
-    {% else %}
-    <p class="fineprint">Pulling replays out of osu! is off (<code>export.enabled</code>).
-      Turn it on, or run <code>osu-critique export --run</code>, and the next digest reads
-      them.</p>
-    {% endif %}
-  </section>
-  {% endif %}
-
-  {% else %}
-  <section class="statrow">
-    {% for key, label, unit in [('timing', 'timing spread', 'pts'), ('miss', 'miss rate', 'per 100')] %}
-    {% set pct = d.history.get(key ~ '_pct') %}
-    {% set n = d.history.get(key ~ '_n') %}
-    {% if pct is not none %}
-    <div class="statcard" title="each run ranked against your earlier runs in the same mod family and star band">
-      <span class="k">{{ label }} · against your band</span>
-      <span class="v">beat {{ pct | num(0) }}<span class="unit">% of earlier runs</span></span>
-      {% if n is not none %}
-      {% set res = d.history.get(key ~ '_residual') %}
-      <span class="k2">typical run beat that share of its band · n = {{ n }}
-        · {{ (res | abs) | num(1) }} {{ unit }} {{ 'better' if res <= 0 else 'worse' }} than the band median</span>
-      {% else %}
-      <span class="k2">older digest: ranked against all {{ d.history.n }} earlier runs, any star rating</span>
-      {% endif %}
-      <div class="meter"><i style="width: {{ pct | num(0) }}%"></i></div>
-    </div>
-    {% elif n is not none %}
-    <div class="statcard muted" title="a session needs {{ d.history.min_session }} runs with band history before it gets a figure">
-      <span class="k">{{ label }} · within band</span>
-      <span class="v">too few</span>
-      <span class="k2">{{ n }} of {{ d.history.min_session }} comparable runs</span>
-    </div>
-    {% endif %}
-    {% endfor %}
-    {% if d.best %}
-    <div class="statcard">
-      <span class="k">best{{ ' · vs your band' if d.best.vs_band_pp is number }}</span>
-      <span class="v">{% if d.best.vs_band_pp is number %}{{ '%+.2f' | format(d.best.vs_band_pp) }}<span class="unit">pp</span>{% else %}{{ d.best.accuracy | pct }}{% endif %}</span>
-      <span class="k2">{{ d.best.accuracy | pct }} on <a href="/map/{{ d.best.beatmap_md5 }}">{{ d.best.map }}</a></span>
-    </div>
-    {% endif %}
-    {% if d.worst %}
-    <div class="statcard">
-      <span class="k">worst{{ ' · vs your band' if d.worst.vs_band_pp is number }}</span>
-      <span class="v">{% if d.worst.vs_band_pp is number %}{{ '%+.2f' | format(d.worst.vs_band_pp) }}<span class="unit">pp</span>{% else %}{{ d.worst.accuracy | pct }}{% endif %}</span>
-      <span class="k2">{{ d.worst.accuracy | pct }} on <a href="/map/{{ d.worst.beatmap_md5 }}">{{ d.worst.map }}</a></span>
-    </div>
-    {% endif %}
-  </section>
-
-  <section class="panel">
-    <h2>Plays <span class="count">{{ d.n_runs }}</span></h2>
-    {% macro play_rows(rows) %}
-      {% for r in rows %}
-        <tr>
-          <td class="muted nowrap">{{ r.when }}</td>
-          <td class="wrap"><a href="/map/{{ r.beatmap_md5 }}">{{ r.map }}</a>
-            {% if r.mods and r.mods != 'NM' %}<span class="mods">{{ r.mods }}</span>{% endif %}</td>
-          <td class="num">{{ r.accuracy | pct }}</td>
-          <td class="num">{{ r.ur | num(0) }}</td>
-          <td class="num {{ 'neg' if r.miss }}">{{ r.miss }}</td>
-          <td>{% if r.trust %}<span class="ok">ok</span>{% else %}<span class="bad">differs</span>{% endif %}</td>
-          <td class="num"><a class="open" href="/run/{{ r.run_id }}" aria-label="open run on {{ r.map }}">open →</a></td>
-        </tr>
-      {% endfor %}
-    {% endmacro %}
-    {% set head %}<thead><tr><th>when</th><th>map · mods</th><th class="num">acc</th>
-        <th class="num">UR</th><th class="num">miss</th><th title="ok: the frame model reproduces the game's recorded counts; differs: it does not, so treat per-object numbers with care">trust</th><th></th></tr></thead>{% endset %}
-    <div class="tscroll"><table class="data tight plays">
-      {{ head }}
-      <tbody>{{ play_rows(d.runs[:20]) }}</tbody>
-    </table></div>
-    {% if d.runs | length > 20 %}
-    <details class="more-plays">
-      <summary>… and {{ d.runs | length - 20 }} more plays in this digest</summary>
-      <div class="tscroll"><table class="data tight plays">
-        {{ head }}
-        <tbody>{{ play_rows(d.runs[20:]) }}</tbody>
-      </table></div>
-    </details>
-    {% endif %}
-  </section>
-
-  <section class="panel">
-    <h2>Maps worth another look <span class="count">{{ d.worth | length }}</span></h2>
-    {% if d.worth %}
-    <div class="minigrid">
-      {% for b in d.worth %}
-      <a class="card mini" href="/map/{{ b.md5 }}">
-        <div class="cover">
-          <img src="/api/cover/{{ b.md5 }}?size=thumb" alt="" loading="lazy" decoding="async"
-               srcset="/api/cover/{{ b.md5 }}?size=card 2x" onerror="this.remove()">
-          <div class="cover-shade"></div>
-          <span class="diff">{{ b.version or '—' }}</span>
-          <span class="cover-badges">
-            {% if b.sr %}<span class="pill star">{{ b.sr | star }}</span>{% endif %}
-            {% if b.new %}<span class="pill star">+{{ b.new }}</span>{% endif %}
-          </span>
-        </div>
-        <div class="card-body">
-          <div class="title">{% if b.title %}{{ b.artist }} - {{ b.title }}{% else %}{{ b.map }}{% endif %}</div>
-          <div class="sub">{% if b.creator %}mapped by {{ b.creator }}{% endif %}</div>
-          <div class="pill-list">
-            {% for name in b.stable[:2] %}<span class="pill warn-pill" title="consistent weakness across attempts">{{ name | label }}</span>{% endfor %}
-            {% for name in b.volatile[:2] %}<span class="pill" title="swings between attempts">{{ name | label }}</span>{% endfor %}
-            {% if not b.stable and not b.volatile %}<span class="pill">no structural signal</span>{% endif %}
-          </div>
-          {% if b.verdict %}<div class="sub verdict">{{ b.verdict }}</div>{% endif %}
-          <div class="sub">{{ b.n_attempts }} play{{ '' if b.n_attempts == 1 else 's' }} on record{% if b.new %} · {{ b.new }} in this window{% endif %}</div>
-        </div>
-      </a>
-      {% endfor %}
-    </div>
-    {% else %}
-    <p class="muted">Everything in this window was a first attempt — nothing structural to compare yet.</p>
-    {% endif %}
-  </section>
-  {% endif %}
+  {% endfor %}
 </article>
-{% else %}
-<section class="panel">
-  <p class="muted">No digest with plays in it yet. Run <code>osu-critique digest</code>
-    to ingest new replays and write one.</p>
-</section>
-{% endfor %}
 {% endblock %}

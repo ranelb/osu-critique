@@ -770,7 +770,8 @@
       play(el, frames, { duration: total });
     }
 
-    /* the list: note where each row is drawn, change it, glide from there */
+    /* the list: note where each row is drawn, change it, glide from there.
+       `change` returns how far the list itself moved up on screen, if it did */
     function moveRows(rows, change) {
       if (still.matches) {
         // no movement: what is new still fades in
@@ -792,7 +793,7 @@
       // rows on their way out keep going unless they are wanted back
       const leaving = rows.filter((el, i) => was[i] && was[i].out);
       rows.forEach((el) => { if (!leaving.includes(el)) stop(el); });
-      change(() => {
+      const dy = change(() => {
         rows.forEach((el, i) => {
           const a = was[i];
           if (!el.hidden) {
@@ -807,7 +808,7 @@
             el.style.width = `${a.width}px`;
           }
         });
-      });
+      }) || 0;
       const now = rows.map((el) => (el.hidden || !el.offsetHeight ? null : { left: el.offsetLeft, top: el.offsetTop }));
       let above = null;  // where the row above starts from
       rows.forEach((el, i) => {
@@ -815,12 +816,12 @@
         const b = now[i];
         if (b) {
           const from = a
-            ? { x: a.left + a.p.x - b.left, y: a.top + a.p.y - b.top, o: a.p.o }
+            ? { x: a.left + a.p.x - b.left, y: a.top + a.p.y - b.top + dy, o: a.p.o }
             : { x: 0, y: above === null ? 0 : above - b.top, o: 0 };
           above = b.top + from.y;
           if (from.x || from.y || from.o < 1) glide(el, from, { x: 0, y: 0, o: 1 }, SS.row, outQuint);
         } else if (a && !a.out) {
-          glide(el, a.p, { x: a.p.x + SS.rowOutX, y: a.p.y, o: 0 }, SS.rowOut, outQuad);
+          glide(el, { ...a.p, y: a.p.y + dy }, { x: a.p.x + SS.rowOutX, y: a.p.y + dy, o: 0 }, SS.rowOut, outQuad);
         }
       });
     }
@@ -926,7 +927,17 @@
       return url.href;
     }
 
-    function select(key, reveal) {
+    /* a long group closing above the header that was clicked would pull it out
+       of sight: scroll along, so it stays under the pointer */
+    function hold(header, top) {
+      const now = header.getBoundingClientRect().top;
+      const bar = document.querySelector(".topbar");
+      const under = bar ? bar.offsetHeight : 0;
+      if (now >= under && now <= window.innerHeight - 120) return;
+      window.scrollTo({ top: window.scrollY + now - Math.max(top, under), behavior: "instant" });
+    }
+
+    function select(key, reveal, header) {
       const at = order.indexOf(key);
       if (at < 0 || key === current) return;
       const had = document.activeElement;
@@ -936,6 +947,9 @@
       const after = kinds(key);
       current = key;
       const group = items[at].dataset.ssIn;
+      const top = header ? header.getBoundingClientRect().top : 0;
+      // the rows' own zero: it moves with the scroll and with what is above it
+      const origin = header ? header.offsetParent.getBoundingClientRect().top : 0;
       moveRows(rows, (settled) => {
         rows.forEach((el) => {
           if (el.dataset.ssFor) el.hidden = el.dataset.ssFor !== key;
@@ -953,15 +967,20 @@
           else el.removeAttribute("aria-current");
         });
         if (settled) settled();
+        swaps.forEach((el) => {
+          const show = el.dataset.ssFor === key;
+          const kind = el.dataset.ssKind;
+          if (kind) swap(el, show, 0, before.includes(kind) && after.includes(kind) ? 0 : SS.button);
+          else if (still.matches) swap(el, show, 0, SS.button);
+          else swap(el, show, SS.paneX, SS.pane);
+        });
+        // whatever else changes height does it now, before anything is measured
+        root.dispatchEvent(new CustomEvent("ss-layout", { detail: { key } }));
         // while nothing is offset: scroll to where the row will be, not is
         if (reveal) items[at].scrollIntoView({ block: "nearest" });
-      });
-      swaps.forEach((el) => {
-        const show = el.dataset.ssFor === key;
-        const kind = el.dataset.ssKind;
-        if (kind) swap(el, show, 0, before.includes(kind) && after.includes(kind) ? 0 : SS.button);
-        else if (still.matches) swap(el, show, 0, SS.button);
-        else swap(el, show, SS.paneX, SS.pane);
+        if (!header) return 0;
+        hold(header, top);
+        return origin - header.offsetParent.getBoundingClientRect().top;
       });
       root.querySelectorAll("[data-ss-pos]").forEach((el) => { el.textContent = String(at + 1); });
       root.querySelectorAll("a[data-ss-next]").forEach((el) => {
@@ -988,8 +1007,9 @@
       const ctl = ev.target.closest(CONTROL);
       if (!ctl || !root.contains(ctl)) return;
       if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+      if (!order.includes(target(ctl))) return;  // not on this page: follow the link
       ev.preventDefault();
-      select(target(ctl));
+      select(target(ctl), false, "ssHold" in root.dataset && ctl.dataset.ssGroup ? ctl : null);
     });
     // the list was sorted: arrow keys and "next" follow what is on screen
     root.addEventListener("ss-reorder", () => {
@@ -1109,7 +1129,9 @@
       }, { rootMargin: "-90px 0px 0px" }).observe(box);
       dock.querySelector("[data-dock-top]").addEventListener("click", (ev) => {
         ev.preventDefault();
-        window.scrollTo({ top: 0, behavior: still.matches ? "auto" : "smooth" });
+        const behavior = still.matches ? "auto" : "smooth";
+        if (root.matches(".feed-ss")) box.scrollIntoView({ behavior });
+        else window.scrollTo({ top: 0, behavior });
       });
     }
 
@@ -1203,7 +1225,8 @@
       const panel = el && el.closest("[data-tab-in]");
       if (!panel) return;
       if (panel.hidden) show(panel.dataset.tabIn.split(" ")[0]);
-      panel.scrollIntoView();
+      // one digest of a long tab, or the panel around a block of a short one
+      (map.classList.contains("feed") ? el : panel).scrollIntoView();
     }
 
     document.addEventListener("click", (ev) => {
@@ -1585,6 +1608,125 @@
     ["chart", "boards", "annotations", "report"].forEach(wire);
   }
 
+  /* ----------------------------------------------------------- sessions -- */
+
+  /* The list is initSongSelect and the numbers are initResult; what is added
+     here is the session around the play: its panel changes with the group, the
+     result below it glides to its new place and the card takes its new height
+     (Panel.cs:34, 400 ms OutQuint). */
+  function initSessions(root) {
+    const { still, moveRows, swap } = makeMotion();
+    const card = root.querySelector(".pick");
+    const result = document.getElementById("result");
+    const panes = Array.from(root.querySelectorAll("[data-session]"));
+    const item = (key) => root.querySelector(`[data-ss-item="${CSS.escape(key)}"]`);
+    let height = card.offsetHeight;
+    let sizing = null;
+    // before the list changes: initSongSelect announces the pick afterwards
+    root.addEventListener("click", () => { height = card.offsetHeight; }, true);
+    root.addEventListener("keydown", () => { height = card.offsetHeight; }, true);
+
+    initResult(root);
+    root.addEventListener("ss-layout", (ev) => {
+      const key = ev.detail.key;
+      const session = item(key).dataset.ssIn;
+      const pane = panes.find((el) => el.dataset.session === session);
+      root.querySelectorAll(".plays a").forEach((a) => a.classList.toggle("on", a.dataset.ssPick === key));
+      if (pane.hidden) {
+        moveRows([result], (settled) => {
+          panes.forEach((el) => swap(el, el === pane, still.matches ? 0 : SS.paneX, still.matches ? SS.button : SS.pane));
+          if (settled) settled();
+        });
+        if (sizing) sizing.cancel();
+        root.style.removeProperty("min-height");
+        const to = card.offsetHeight;
+        if (!still.matches && to !== height) {
+          // a growing card must not make the page shorter than it will be: the
+          // browser would scroll up for a moment
+          root.style.minHeight = `${root.offsetHeight}px`;
+          sizing = card.animate([{ height: `${height}px` }, { height: `${to}px` }], { duration: SS.row, easing: OUT_QUINT });
+          const mine = sizing;
+          sizing.onfinish = () => { if (sizing === mine) root.style.removeProperty("min-height"); };
+        }
+      }
+    });
+    root.addEventListener("ss-select", (ev) => {
+      const key = ev.detail.key;
+      // the play names its session, so the way in no longer matters
+      const url = new URL(window.location.href);
+      const stale = ["session", "page", "month", "open"].filter((k) => url.searchParams.has(k));
+      if (!stale.length) return;
+      stale.forEach((k) => url.searchParams.delete(k));
+      url.searchParams.set("play", key);
+      window.history.replaceState(window.history.state, "", url.href);
+    });
+  }
+
+  /* The page answers with one tab. The other is the same address with ?tab=,
+     fetched when its tab is pointed at or an address like #digest-2 needs it. */
+  function initFeed(feed) {
+    const start = (panel) => panel.querySelectorAll(".feed-ss").forEach(initSessions);
+    const loading = new Map();
+
+    function load(panel) {
+      if (!panel || !panel.dataset.src) return Promise.resolve();
+      const src = panel.dataset.src;
+      if (!loading.has(panel)) {
+        loading.set(panel, fetch(src).then((res) => {
+          if (!res.ok) throw new Error(res.status);
+          return res.text();
+        }).then((html) => {
+          const doc = new DOMParser().parseFromString(html, "text/html");
+          panel.replaceChildren(...document.importNode(doc.getElementById(panel.id), true).childNodes);
+          panel.removeAttribute("data-src");
+          if (window.htmx) window.htmx.process(panel);
+          panel.querySelectorAll("[data-ss]").forEach(initSongSelect);
+          start(panel);
+          if (!panel.hidden) panel.animate([{ opacity: 0 }, { opacity: 1 }], { duration: SS.button });
+        }).catch(() => {
+          loading.delete(panel);
+          if (!panel.hidden) window.location.href = src;  // a normal visit instead
+        }));
+      }
+      return loading.get(panel);
+    }
+
+    const wanted = (ev) => {
+      const a = ev.target.closest("[data-tab], [data-tab-go]");
+      if (a) load(document.getElementById(a.dataset.tab || a.dataset.tabGo));
+    };
+    ["pointerover", "focusin", "click"].forEach((type) => document.addEventListener(type, wanted));
+    const byHash = () => {
+      const digests = document.getElementById("digests");
+      if (!digests.dataset.src || !/^#digest-\d+$/.test(window.location.hash)) return;
+      load(digests).then(() => window.dispatchEvent(new HashChangeEvent("hashchange")));
+    };
+    window.addEventListener("hashchange", byHash);
+    byHash();
+    start(feed);
+  }
+
+  /* "digest now", here and on the home page: one at a time, and say it runs */
+  function initDigestForms() {
+    const label = (btn) => btn.querySelector("span") || btn;
+    document.addEventListener("submit", (ev) => {
+      if (ev.target.getAttribute("action") !== "/feed/digest") return;
+      document.querySelectorAll('form[action="/feed/digest"] button').forEach((btn) => {
+        btn.dataset.idle = label(btn).textContent;
+        btn.disabled = true;
+        label(btn).textContent = "digesting… (up to a minute)";
+      });
+    });
+    // "back" can bring the page back as it was left
+    window.addEventListener("pageshow", (ev) => {
+      if (!ev.persisted) return;
+      document.querySelectorAll('form[action="/feed/digest"] button[data-idle]').forEach((btn) => {
+        btn.disabled = false;
+        label(btn).textContent = btn.dataset.idle;
+      });
+    });
+  }
+
   /* --------------------------------------------------------------- init -- */
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -1593,20 +1735,15 @@
     initScope();
     document.querySelectorAll("[data-ss]").forEach(initSongSelect);
     initTabs();
-    const map = document.querySelector("article.map:not(.run)");
+    const map = document.querySelector("article.map:not(.run, .feed)");
     if (map) {
       initResult(map);
       initLiveLists(map);
     }
     const run = document.querySelector("article.run");
     if (run) initRun(run);
-    const digest = document.getElementById("digest-form");
-    if (digest) {
-      digest.addEventListener("submit", () => {
-        const btn = document.getElementById("digest-run");
-        btn.disabled = true;
-        btn.textContent = "digesting… (up to a minute)";
-      });
-    }
+    const feed = document.querySelector("article.feed");
+    if (feed) initFeed(feed);
+    initDigestForms();
   });
 })();

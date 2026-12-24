@@ -227,7 +227,7 @@
       {%- if r.counts.played_set %}, {{ r.counts.played_set }} from sets you already play{% endif %}.
       Scores are deterministic.
       {% if library.scanned %}library: {{ library.maps }} difficulties on disk, every mode{% if library.age_days is not none %}, scanned {{ library.age_days | num(1) }}d ago{% endif %}.{% endif %}
-      <a href="/feed">last digest →</a>
+      <a href="/feed?tab=digests">last digest →</a>
     </p>
   </details>
   {% endif %}

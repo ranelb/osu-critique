@@ -115,8 +115,9 @@ Nothing in this path calls a model. The footer of every digest says so.
 
 ## The feed
 
-`/feed` in the web frontend lists the digests, newest first. It is a **page**,
-not a text dump: each digest renders as
+`/feed?tab=digests` in the web frontend lists the digests, newest first; plain
+`/feed` shows [your sessions](web.md#the-sessions-page). It is a **page**, not a
+text dump: each digest renders as
 
 - a header (date, "199 plays over 100 maps", the window, what ingest did);
 - stat cards for **timing spread** and **miss rate** as percentiles against
@@ -139,8 +140,8 @@ there are new replays, so the button disables itself and says so; a second click
 while one is running gets a 409 rather than two concurrent digests.
 
 ```
-GET  /feed          # the page
-POST /feed/digest   # ingest + write one now (optional form field: since)
+GET  /feed?tab=digests   # the page
+POST /feed/digest        # ingest + write one now (optional form fields: since, next)
 ```
 
 ## Files
@@ -148,7 +149,7 @@ POST /feed/digest   # ingest + write one now (optional form field: since)
 | path | meaning |
 |---|---|
 | `out/digests/YYYY-MM-DD_HHMM.md` | one digest per run, canonical text |
-| `out/digests/YYYY-MM-DD_HHMM.json` | the same digest structured, read by `/feed` |
+| `out/digests/YYYY-MM-DD_HHMM.json` | the same digest structured, read by `/feed?tab=digests` |
 | `out/digests/.last` | the window marker (ISO timestamp) |
 | `~/.local/share/osu-critique/bin/` | the installed BeatmapExporter |
 | `~/.config/osu-critique/config.json` | `export.enabled`, `export.statuses`, `export.binary` |

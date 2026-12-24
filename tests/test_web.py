@@ -655,7 +655,7 @@ def test_feed_renders_a_digest_as_a_page_not_a_text_blob(tmp_path):
     digest.build(outdir=out, since="2026-09-01T00:00:00", ingest_first=False)
     app = create_app(outdir=out, index_on_boot=False)
     client = TestClient(app)
-    r = client.get("/feed")
+    r = client.get("/feed?tab=digests")
     assert r.status_code == 200
     # structure, not <pre>
     assert 'class="digest-head"' in r.text
@@ -675,14 +675,14 @@ def test_feed_falls_back_to_text_for_a_digest_without_a_sidecar(tmp_path):
     d.mkdir()
     (d / "2026-01-01_0000.md").write_text("# Digest — old\n\nnothing fancy\n")
     app = create_app(outdir=out, index_on_boot=False)
-    r = TestClient(app).get("/feed")
+    r = TestClient(app).get("/feed?tab=digests")
     assert "older digest" in r.text
     assert '<details class="panel legacy">' in r.text
     assert "nothing fancy" in r.text
 
 
 def test_feed_is_empty_before_the_first_digest(client):
-    r = client.get("/feed")
+    r = client.get("/feed?tab=digests")
     assert r.status_code == 200
     assert "No digest with plays in it yet" in r.text
 
@@ -691,7 +691,7 @@ def test_feed_hides_digests_with_no_plays(tmp_path):
     out = build_corpus(tmp_path)
     from osu_critique import digest
     digest.build(outdir=out, since="2999-01-01T00:00:00", ingest_first=False)
-    page = TestClient(create_app(outdir=out, index_on_boot=False)).get("/feed").text
+    page = TestClient(create_app(outdir=out, index_on_boot=False)).get("/feed?tab=digests").text
     assert 'class="digest-head"' not in page
     assert "1 empty one hidden" in page
 
@@ -703,7 +703,7 @@ def test_feed_shows_a_failed_export_even_with_no_plays(tmp_path, monkeypatch):
         "ok": False, "error": "could not open the osu! database: version 53"})
     digest.build(outdir=out, since="2999-01-01T00:00:00", ingest_first=False,
                  export_first=True)
-    page = TestClient(create_app(outdir=out, index_on_boot=False)).get("/feed").text
+    page = TestClient(create_app(outdir=out, index_on_boot=False)).get("/feed?tab=digests").text
     assert "Export from osu! failed" in page
     assert "version 53" in page
     assert "export failed</h2>" in page
@@ -735,7 +735,7 @@ def test_the_feed_can_run_a_digest(monkeypatch, tmp_path):
     assert r.headers["location"] == "/feed"
     assert "ingest" in calls                     # it did try to ingest first
     assert list((out / "digests").glob("*.md")), "a digest was written"
-    page = client.get("/feed").text
+    page = client.get("/feed?tab=digests").text
     # nothing was played since the marker, so the digest is written but not shown
     assert 'class="digest-head"' not in page
     assert "empty one" in page
@@ -1146,16 +1146,16 @@ def test_the_feed_says_whether_the_digest_exports(client, monkeypatch):
 
     monkeypatch.setattr(export_mod, "enabled", lambda: True)
     monkeypatch.setattr(export_mod, "binary_path", lambda: Path("/bin/true"))
-    page = client.get("/feed").text
+    page = client.get("/feed?tab=digests").text
     assert "export: <b class=\"pos\">on</b>" in page
 
     monkeypatch.setattr(export_mod, "enabled", lambda: False)
-    page = client.get("/feed").text
+    page = client.get("/feed?tab=digests").text
     assert "a digest only reads replays you exported" in page
 
     monkeypatch.setattr(export_mod, "enabled", lambda: True)
     monkeypatch.setattr(export_mod, "binary_path", lambda: None)
-    page = client.get("/feed").text
+    page = client.get("/feed?tab=digests").text
     assert "the exporter is missing" in page
 
 
@@ -1223,7 +1223,7 @@ def test_every_table_sits_in_a_horizontal_scroller(client):
         return bad
 
     for route in ("/", "/maps", "/settings", f"/map/{MAP_A}",
-                  "/run/" + "2" * 32, "/ask", "/feed"):
+                  "/run/" + "2" * 32, "/ask", "/feed", "/feed?tab=digests"):
         page = client.get(route)
         assert page.status_code == 200
         assert misplaced(page.text) == [], route
